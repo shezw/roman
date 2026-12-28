@@ -782,6 +782,200 @@ priv fn raster_stroke_fast(u32[] pixels, usize stride, RomanPath path, RomanInk 
     }
 }
 
+priv fn bit_set_range(u32* bits, i32 a, i32 b) {
+    if a >= b { return; }
+    i32 wa = a >> 5;
+    i32 wb = (b - 1) >> 5;
+    u32 ma = 0xffffffffu << (a & 31);
+    u32 mb = 0xffffffffu >> (31 - ((b - 1) & 31));
+    if wa == wb {
+        bits[wa] |= ma & mb;
+        return;
+    }
+    bits[wa] |= ma;
+    for (i32 w = wa + 1; w < wb; w++) { bits[w] = 0xffffffffu; }
+    bits[wb] |= mb;
+}
+
+priv fn bit_clear_range(u32* bits, i32 a, i32 b) {
+    if a >= b { return; }
+    i32 wa = a >> 5;
+    i32 wb = (b - 1) >> 5;
+    u32 ma = 0xffffffffu << (a & 31);
+    u32 mb = 0xffffffffu >> (31 - ((b - 1) & 31));
+    if wa == wb {
+        bits[wa] &= ~(ma & mb);
+        return;
+    }
+    bits[wa] &= ~ma;
+    for (i32 w = wa + 1; w < wb; w++) { bits[w] = 0u; }
+    bits[wb] &= ~mb;
+}
+
+// Active-edge bitmask rasterizer for multi-operand union/intersection clip paths.
+// Produces exact 8x8 subpixel coverage identical to fill_band without per-band rescanning.
+priv fn raster_multi_op_fast(u32[] pixels, usize stride, RomanPath path, RomanInk ink, u32*? ramp,
+                             i32 left, i32 right, i32 top, i32 bottom,
+                             i32 x_start, i32 x_end, i32 y_start, i32 y_end,
+                             i32 ox, i32 oy, bool even_odd) {
+    f32 half = 0.5;
+    f32 inv16 = 0.0625;
+    u16[128] act_idx;
+    f32[128] act_slope;
+    u16[65] op_begin;
+    u8[64] op_odd;
+    i32[128] xs;
+    u32[64] bits;
+    i16[256] cov;
+    for (i32 y = y_start; y < y_end; y++) {
+        i32 sy0 = 1;
+        while sy0 < 16 && y * 16 + sy0 < top { sy0 += 2; }
+        i32 sy1 = 15;
+        while sy1 >= sy0 && y * 16 + sy1 >= bottom { sy1 -= 2; }
+        if sy0 > sy1 { continue; }
+        let yf0 = ((y * 16 + sy0) as <f32>) * inv16;
+        let yf1 = ((y * 16 + sy1) as <f32>) * inv16;
+        i32 act_n = 0;
+        i32 op_n = 0;
+        bool overflow = false;
+        bool empty_inter = false;
+        usize ei = 0;
+        while ei < path.count {
+            if op_n >= 64 { overflow = true; break; }
+            let begin = ei;
+            let rule = path.edges[ei].rule;
+            op_odd[op_n] = (rule == 0 ? even_odd : rule == 2) ? (1 as <u8>) : (0 as <u8>);
+            op_begin[op_n] = act_n as <u16>;
+            while ei < path.count {
+                let e = path.edges[ei];
+                if ei != begin && e.rule != 0 { break; }
+                ei++;
+                if e.y == e.v { continue; }
+                let ey0 = e.y < e.v ? e.y : e.v;
+                let ey1 = e.y < e.v ? e.v : e.y;
+                if ey0 > yf1 || ey1 <= yf0 { continue; }
+                if act_n >= 128 { overflow = true; break; }
+                act_idx[act_n] = (ei - 1) as <u16>;
+                act_slope[act_n] = (e.u - e.x) / (e.v - e.y);
+                act_n++;
+            }
+            if overflow { break; }
+            if path.intersection && (act_n as <u16>) == op_begin[op_n] {
+                empty_inter = true;
+                break;
+            }
+            op_n++;
+        }
+        op_begin[op_n] = act_n as <u16>;
+        if empty_inter || (!overflow && act_n == 0) { continue; }
+        u32* row = &pixels[((y - oy) as <usize>) * stride];
+        if overflow {
+            raster_row_fallback(row, path, ink, ramp, left, right, top, bottom,
+                                x_start, x_end, y, ox, even_odd, 0, false);
+            continue;
+        }
+        for (i32 sx = x_start; sx < x_end; sx += 256) {
+            let strip_end = sx + 256 < x_end ? sx + 256 : x_end;
+            let strip_right = strip_end * 16 < right ? strip_end * 16 : right;
+            let sub_end = (strip_right - sx * 16) / 2;
+            let sub_start = left > sx * 16 ? (left - sx * 16) / 2 : 0;
+            if sub_start >= sub_end { continue; }
+            let n = strip_end - sx;
+            let words = (sub_end + 31) >> 5;
+            for (i32 p = 0; p < n; p++) { cov[p] = 0; }
+            bool any_cov = false;
+            for (i32 sy = sy0; sy <= sy1; sy += 2) {
+                let ry = ((y * 16 + sy) as <f32>) * inv16;
+                u32 init_bits = path.intersection ? 0xffffffffu : 0u;
+                for (i32 w = 0; w < words; w++) { bits[w] = init_bits; }
+                for (i32 op = 0; op < op_n; op++) {
+                    i32 a0 = op_begin[op] as <i32>;
+                    i32 a1 = op_begin[op + 1] as <i32>;
+                    if a0 == a1 {
+                        if path.intersection {
+                            for (i32 w = 0; w < words; w++) { bits[w] = 0u; }
+                            break;
+                        }
+                        continue;
+                    }
+                    bool odd = op_odd[op] != (0 as <u8>);
+                    i32 init_w = 0;
+                    i32 m = 0;
+                    for (i32 a = a0; a < a1; a++) {
+                        let e = path.edges[act_idx[a] as <usize>];
+                        if (e.y <= ry) == (e.v <= ry) { continue; }
+                        let at = e.x + (ry - e.y) * act_slope[a];
+                        let col = (at - (sx as <f32>)) * 8;
+                        if col > (sub_end as <f32>) { continue; }
+                        i32 idx = 0;
+                        if col > half {
+                            idx = col as <i32>;
+                            if col - (idx as <f32>) > half { idx++; }
+                        }
+                        if idx >= sub_end { continue; }
+                        if idx == 0 {
+                            if e.y < e.v { init_w++; } else { init_w--; }
+                        } else {
+                            let key = (idx << 1) | (e.y < e.v ? 1 : 0);
+                            i32 ins = m;
+                            while ins > 0 && xs[ins - 1] > key {
+                                xs[ins] = xs[ins - 1];
+                                ins--;
+                            }
+                            xs[ins] = key;
+                            m++;
+                        }
+                    }
+                    i32 w = init_w;
+                    i32 prev = 0;
+                    i32 j = 0;
+                    while j < m {
+                        let cur = xs[j] >> 1;
+                        let inside = odd ? (w & 1) != 0 : w != 0;
+                        if path.intersection {
+                            if !inside { bit_clear_range(&bits[0], prev, cur); }
+                        } else if inside {
+                            bit_set_range(&bits[0], prev, cur);
+                        }
+                        while j < m && (xs[j] >> 1) == cur {
+                            if (xs[j] & 1) != 0 { w++; } else { w--; }
+                            j++;
+                        }
+                        prev = cur;
+                    }
+                    let tail_in = odd ? (w & 1) != 0 : w != 0;
+                    if path.intersection {
+                        if !tail_in { bit_clear_range(&bits[0], prev, sub_end); }
+                    } else if tail_in {
+                        bit_set_range(&bits[0], prev, sub_end);
+                    }
+                }
+                if sub_start > 0 { bit_clear_range(&bits[0], 0, sub_start); }
+                if sub_end < words * 32 { bit_clear_range(&bits[0], sub_end, words * 32); }
+                i32 p0 = sub_start >> 3;
+                i32 p1 = (sub_end + 7) >> 3;
+                if p1 > n { p1 = n; }
+                for (i32 p = p0; p < p1; p++) {
+                    u32 byte = (bits[p >> 2] >> ((p & 3) * 8)) & 0xffu;
+                    if byte == 0u { continue; }
+                    any_cov = true;
+                    if byte == 0xffu {
+                        cov[p] += 32;
+                    } else {
+                        u32 b = byte - ((byte >> 1) & 0x55u);
+                        b = (b & 0x33u) + ((b >> 2) & 0x33u);
+                        b = (b + (b >> 4)) & 0x0fu;
+                        cov[p] += (b << 2) as <i16>;
+                    }
+                }
+            }
+            if any_cov {
+                emit_cov_strip(row, sx, y, ox, n, &cov[0], ink, ramp);
+            }
+        }
+    }
+}
+
 priv fn raster_dispatch(u32[] pixels, usize stride, RomanPath path, RomanInk ink, u32*? ramp,
                         i32 left, i32 right, i32 top, i32 bottom,
                         i32 x_start, i32 x_end, i32 y_start, i32 y_end,
@@ -795,11 +989,8 @@ priv fn raster_dispatch(u32[] pixels, usize stride, RomanPath path, RomanInk ink
         raster_fill_fast(pixels, stride, path, ink, ramp, left, right, top, bottom,
                          x_start, x_end, y_start, y_end, ox, oy, odd);
     } else {
-        for (i32 y = y_start; y < y_end; y++) {
-            u32* row = &pixels[((y - oy) as <usize>) * stride];
-            raster_row_fallback(row, path, ink, ramp, left, right, top, bottom,
-                                x_start, x_end, y, ox, even_odd, 0, false);
-        }
+        raster_multi_op_fast(pixels, stride, path, ink, ramp, left, right, top, bottom,
+                             x_start, x_end, y_start, y_end, ox, oy, even_odd);
     }
 }
 
