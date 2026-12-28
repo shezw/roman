@@ -14,7 +14,10 @@ function(roman_attach target)
             --no-heap --freestanding --shared --no-type-table -o "${output}"
     DEPENDS "${ROMAN_CXC}" ${roman_modules} VERBATIM)
   add_library(roman_core OBJECT "${roman}/c/roman.c" "${output}")
-  set_target_properties(roman_core PROPERTIES POSITION_INDEPENDENT_CODE ON C_STANDARD 11)
+  set_target_properties(roman_core PROPERTIES C_STANDARD 11)
+  if(NOT ESP_PLATFORM)
+    set_target_properties(roman_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  endif()
   target_include_directories(roman_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${ROMAN_RUNTIME}")
   target_compile_definitions(roman_core PRIVATE CX_FREESTANDING)
   option(ROMAN_ENABLE_NEON "Use NEON row kernels on little-endian AArch64" ON)
@@ -23,6 +26,7 @@ function(roman_attach target)
   endif()
   target_compile_options(roman_core PRIVATE
     $<$<C_COMPILER_ID:Clang,AppleClang,GNU>:-fno-math-errno>
+    $<$<C_COMPILER_ID:GNU>:-fno-semantic-interposition>
     $<$<C_COMPILER_ID:Clang,AppleClang>:-Wno-parentheses-equality>)
   target_sources(${target} PRIVATE $<TARGET_OBJECTS:roman_core>)
   target_include_directories(${target} PRIVATE "${roman}/c")

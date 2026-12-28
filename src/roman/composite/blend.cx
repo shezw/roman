@@ -123,7 +123,16 @@ priv fn roman_compose_full(u32* dst, u32* src, i32 count, u32 op) {
         return;
     }
     if op == ROMAN_DST_IN {
-        for (i32 i = 0; i < count; i++) { dst[i] = roman_scale(dst[i], src[i] >> 24); }
+        i32 i = 0;
+        for (; i + 1 < count; i += 2) {
+            let a0 = src[i] >> 24;
+            let a1 = src[i + 1] >> 24;
+            let d0 = dst[i];
+            let d1 = dst[i + 1];
+            dst[i] = roman_scale(d0, a0);
+            dst[i + 1] = roman_scale(d1, a1);
+        }
+        if i < count { dst[i] = roman_scale(dst[i], src[i] >> 24); }
         return;
     }
     if op == ROMAN_OUT {
@@ -131,7 +140,16 @@ priv fn roman_compose_full(u32* dst, u32* src, i32 count, u32 op) {
         return;
     }
     if op == ROMAN_DST_OUT {
-        for (i32 i = 0; i < count; i++) { dst[i] = roman_scale(dst[i], 255u - (src[i] >> 24)); }
+        i32 i = 0;
+        for (; i + 1 < count; i += 2) {
+            let a0 = 255u - (src[i] >> 24);
+            let a1 = 255u - (src[i + 1] >> 24);
+            let d0 = dst[i];
+            let d1 = dst[i + 1];
+            dst[i] = roman_scale(d0, a0);
+            dst[i + 1] = roman_scale(d1, a1);
+        }
+        if i < count { dst[i] = roman_scale(dst[i], 255u - (src[i] >> 24)); }
         return;
     }
     if op == ROMAN_DST_OVER {
@@ -167,18 +185,17 @@ priv fn roman_compose_full(u32* dst, u32* src, i32 count, u32 op) {
         return;
     }
     if op == ROMAN_ADD {
+        let mask = 0x00ff00ffu;
         for (i32 i = 0; i < count; i++) {
             let s = src[i];
-            if s == 0u { continue; }
             let d = dst[i];
-            let b = (s & 255u) + (d & 255u);
-            let g = ((s >> 8) & 255u) + ((d >> 8) & 255u);
-            let r = ((s >> 16) & 255u) + ((d >> 16) & 255u);
-            let a = (s >> 24) + (d >> 24);
-            dst[i] = (b > 255u ? 255u : b) |
-                     ((g > 255u ? 255u : g) << 8) |
-                     ((r > 255u ? 255u : r) << 16) |
-                     ((a > 255u ? 255u : a) << 24);
+            let lo = (s & mask) + (d & mask);
+            let hi = ((s >> 8) & mask) + ((d >> 8) & mask);
+            let cl = (lo >> 8) & 0x00010001u;
+            let ch = (hi >> 8) & 0x00010001u;
+            let sl = (lo | ((cl << 8) - cl)) & mask;
+            let sh = (hi | ((ch << 8) - ch)) & mask;
+            dst[i] = sl | (sh << 8);
         }
         return;
     }
@@ -431,9 +448,42 @@ pub fn roman_ink_row(u32*? dst, u8*? alpha, u8* mask, i32 count, u32 argb) {
     let ia = ink >> 24;
     if ia == 0u { return; }
     if dst != null {
+        let pm = 0x00ff00ffu;
+        let round = 0x00800080u;
+        let ink_lo = ink & pm;
+        let ink_hi = (ink >> 8) & pm;
+        if ia < 255u {
+            for (i32 i = 0; i < count; i++) {
+                let m = mask[i] as <u32>;
+                let v_lo = ink_lo * m + round;
+                let v_hi = ink_hi * m + round;
+                let s_lo = ((v_lo + ((v_lo >> 8) & pm)) >> 8) & pm;
+                let s_hi = ((v_hi + ((v_hi >> 8) & pm)) >> 8) & pm;
+                let inv = 255u - (s_hi >> 16);
+                let d = dst[i];
+                let d_lo = (d & pm) * inv + round;
+                let d_hi = ((d >> 8) & pm) * inv + round;
+                let r_lo = s_lo + (((d_lo + ((d_lo >> 8) & pm)) >> 8) & pm);
+                let r_hi = s_hi + (((d_hi + ((d_hi >> 8) & pm)) >> 8) & pm);
+                dst[i] = r_lo | (r_hi << 8);
+            }
+            return;
+        }
         for (i32 i = 0; i < count; i++) {
-            let s = roman_scale(ink, mask[i] as <u32>);
-            dst[i] = s + roman_scale(dst[i], 255u - (s >> 24));
+            let m = mask[i] as <u32>;
+            if m == 0u { continue; }
+            if m == 255u { dst[i] = ink; continue; }
+            let v_lo = ink_lo * m + round;
+            let v_hi = ink_hi * m + round;
+            let s_lo = ((v_lo + ((v_lo >> 8) & pm)) >> 8) & pm;
+            let s_hi = ((v_hi + ((v_hi >> 8) & pm)) >> 8) & pm;
+            let inv = 255u - m;
+            let d = dst[i];
+            let d_lo = (d & pm) * inv + round;
+            let d_hi = ((d >> 8) & pm) * inv + round;
+            let r_lo = s_lo + (((d_lo + ((d_lo >> 8) & pm)) >> 8) & pm);
+            let r_hi = s_hi + (((d_hi + ((d_hi >> 8) & pm)) >> 8) & pm);
+            dst[i] = r_lo | (r_hi << 8);
         }
     } else if alpha != null {
         for (i32 i = 0; i < count; i++) {
@@ -453,15 +503,61 @@ pub fn roman_extract_alpha(u32* src, u8* dst, usize count) {
 pub fn roman_tint_row(u32* dst, i32 count, u8* mask, usize stride, u32 fx, u32 fy,
                       bool inverse, bool behind, u32 argb) {
     let ink = roman_premultiply(argb);
+    let pm = 0x00ff00ffu;
+    let round = 0x00800080u;
+    let ink_lo = ink & pm;
+    let ink_hi = (ink >> 8) & pm;
+    let interp = fx != 0u || fy != 0u;
+    let inv_fx = 128u - fx;
+    let inv_fy = 128u - fy;
+    let dx = fx == 0u ? 0 as <usize> : 1 as <usize>;
+    let dy = fy == 0u ? 0 as <usize> : stride;
+    if !behind {
+        for (i32 i = 0; i < count; i++) {
+            let x = i as <usize>;
+            u32 m = mask[x] as <u32>;
+            if interp {
+                let top = m * inv_fx + (mask[x + dx] as <u32>) * fx;
+                let bot = (mask[x + dy] as <u32>) * inv_fx + (mask[x + dy + dx] as <u32>) * fx;
+                m = (top * inv_fy + bot * fy) >> 14;
+            }
+            if inverse { m = 255u - m; }
+            if m == 0u {
+                dst[i] = 0u;
+            } else {
+                let v_lo = ink_lo * m + round;
+                let v_hi = ink_hi * m + round;
+                dst[i] = (((v_lo + ((v_lo >> 8) & pm)) >> 8) & pm) |
+                         ((((v_hi + ((v_hi >> 8) & pm)) >> 8) & pm) << 8);
+            }
+        }
+        return;
+    }
     for (i32 i = 0; i < count; i++) {
+        let d = dst[i];
+        let inv_da = 255u - (d >> 24);
+        if inv_da == 0u { continue; }
         let x = i as <usize>;
         u32 m = mask[x] as <u32>;
-        if fx != 0u || fy != 0u {
-            let b = fx == 0u ? x : x+1;
-            let y = fy == 0u ? 0 as <usize> : stride;
-            m = roman_bilinear(m,mask[b] as <u32>,mask[y+x] as <u32>,mask[y+b] as <u32>,fx,fy);
+        if interp {
+            let top = m * inv_fx + (mask[x + dx] as <u32>) * fx;
+            let bot = (mask[x + dy] as <u32>) * inv_fx + (mask[x + dy + dx] as <u32>) * fx;
+            m = (top * inv_fy + bot * fy) >> 14;
         }
-        let s = roman_scale(ink,inverse ? 255u-m : m);
-        dst[i] = behind ? dst[i] + roman_scale(s,255u-(dst[i] >> 24)) : s;
+        if inverse { m = 255u - m; }
+        if m == 0u { continue; }
+        let v_lo = ink_lo * m + round;
+        let v_hi = ink_hi * m + round;
+        let s_lo = ((v_lo + ((v_lo >> 8) & pm)) >> 8) & pm;
+        let s_hi = ((v_hi + ((v_hi >> 8) & pm)) >> 8) & pm;
+        if inv_da == 255u {
+            dst[i] = s_lo | (s_hi << 8);
+        } else {
+            let t_lo = s_lo * inv_da + round;
+            let t_hi = s_hi * inv_da + round;
+            let r_lo = ((t_lo + ((t_lo >> 8) & pm)) >> 8) & pm;
+            let r_hi = ((t_hi + ((t_hi >> 8) & pm)) >> 8) & pm;
+            dst[i] = d + (r_lo | (r_hi << 8));
+        }
     }
 }

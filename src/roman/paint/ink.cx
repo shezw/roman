@@ -80,11 +80,6 @@ pub struct RomanInk {
     }
 }
 
-priv fn roman_ink_div255(u32 v) -> u32 {
-    let t = v + 128u;
-    return (t + (t >> 8)) >> 8;
-}
-
 priv fn roman_interpolate(u32 a, u32 b, f32 s) -> u32 {
     f32 half = 0.5;
     let alpha = ((a>>24) as <f32>)*(1-s)+((b>>24) as <f32>)*s;
@@ -118,6 +113,77 @@ pub fn roman_sample_strip(RomanInk ink, u32* row, i32 x, i32 y, i32 count) {
             let db = ((b & 255u) as <i32>) - b0;
             i32 tq = (t0 * 16777216 + (t0 >= 0 ? half : -half)) as <i32>;
             i32 dtq = (dt * 16777216 + (dt >= 0 ? half : -half)) as <i32>;
+            if dt >= -1 && dt <= 1 && count <= 256 {
+                i32 i = 0;
+                if dtq > 0 {
+                    while i < count && tq <= 0 { row[i] = pre_a; tq += dtq; i++; }
+                } else if dtq < 0 {
+                    while i < count && tq >= 16777216 { row[i] = pre_b; tq += dtq; i++; }
+                }
+                i32 mid_end = i;
+                if dtq > 0 && i < count && tq < 16777216 {
+                    let steps = (16777215 - tq) / dtq + 1;
+                    mid_end = i + steps < count ? i + steps : count;
+                } else if dtq < 0 && i < count && tq > 0 {
+                    let steps = (tq - 1) / (-dtq) + 1;
+                    mid_end = i + steps < count ? i + steps : count;
+                } else if dtq == 0 && tq > 0 && tq < 16777216 {
+                    mid_end = count;
+                }
+                if i < mid_end {
+                    f32 scale20 = 1048576;
+                    f32 t_start = t0 + dt * (i as <f32>);
+                    let da_f = (da as <f32>) * dt * scale20;
+                    let dr_f = (dr as <f32>) * dt * scale20;
+                    let dg_f = (dg as <f32>) * dt * scale20;
+                    let db_f = (db as <f32>) * dt * scale20;
+                    let daq = (da_f + (da_f >= 0 ? half : -half)) as <i32>;
+                    let drq = (dr_f + (dr_f >= 0 ? half : -half)) as <i32>;
+                    let dgq = (dg_f + (dg_f >= 0 ? half : -half)) as <i32>;
+                    let dbq = (db_f + (db_f >= 0 ? half : -half)) as <i32>;
+                    let dr0_f = (dr as <f32>) * t_start * scale20;
+                    let dg0_f = (dg as <f32>) * t_start * scale20;
+                    let db0_f = (db as <f32>) * t_start * scale20;
+                    let dr0 = (dr0_f + (dr0_f >= 0 ? half : -half)) as <i32>;
+                    let dg0 = (dg0_f + (dg0_f >= 0 ? half : -half)) as <i32>;
+                    let db0 = (db0_f + (db0_f >= 0 ? half : -half)) as <i32>;
+                    if a0 == 255 && da == 0 {
+                        i32 rq = (r0 << 20) + 524288 + dr0;
+                        i32 gq = (g0 << 20) + 524288 + dg0;
+                        i32 bq = (b0 << 20) + 524288 + db0;
+                        for (; i < mid_end; i++) {
+                            let rr = (rq >> 20) as <u32>;
+                            let gg = (gq >> 20) as <u32>;
+                            let bb = (bq >> 20) as <u32>;
+                            row[i] = 0xff000000u | (rr << 16) | (gg << 8) | bb;
+                            rq += drq; gq += dgq; bq += dbq;
+                        }
+                    } else {
+                        let da0_f = (da as <f32>) * t_start * scale20;
+                        let da0 = (da0_f + (da0_f >= 0 ? half : -half)) as <i32>;
+                        i32 aq = (a0 << 20) + 2048 + da0;
+                        i32 rq = (r0 << 20) + 2048 + dr0;
+                        i32 gq = (g0 << 20) + 2048 + dg0;
+                        i32 bq = (b0 << 20) + 2048 + db0;
+                        for (; i < mid_end; i++) {
+                            let aq8 = (aq >> 12) as <u32>;
+                            let rq8 = (rq >> 12) as <u32>;
+                            let gq8 = (gq >> 12) as <u32>;
+                            let bq8 = (bq >> 12) as <u32>;
+                            let aa = (aq8 + 128u) >> 8;
+                            let af = (aq8 * 65793u + 32768u) >> 16;
+                            let rr = (rq8 * af + 0x800000u) >> 24;
+                            let gg = (gq8 * af + 0x800000u) >> 24;
+                            let bb = (bq8 * af + 0x800000u) >> 24;
+                            row[i] = (aa << 24) | (rr << 16) | (gg << 8) | bb;
+                            aq += daq; rq += drq; gq += dgq; bq += dbq;
+                        }
+                    }
+                }
+                let tail_color = (dtq > 0 || (dtq == 0 && tq >= 16777216)) ? pre_b : pre_a;
+                while i < count { row[i] = tail_color; i++; }
+                return;
+            }
             if a0 == 255 && da == 0 {
                 let r0_16 = (r0 << 16) + 32768;
                 let g0_16 = (g0 << 16) + 32768;
@@ -150,9 +216,10 @@ pub fn roman_sample_strip(RomanInk ink, u32* row, i32 x, i32 y, i32 count) {
                     let gq8 = ((g0_16 + dg*s) >> 8) as <u32>;
                     let bq8 = ((b0_16 + db*s) >> 8) as <u32>;
                     let aa = (aq8 + 128u) >> 8;
-                    let rr = roman_ink_div255((rq8*aq8 + 32768u) >> 16);
-                    let gg = roman_ink_div255((gq8*aq8 + 32768u) >> 16);
-                    let bb = roman_ink_div255((bq8*aq8 + 32768u) >> 16);
+                    let af = (aq8 * 65793u + 32768u) >> 16;
+                    let rr = (rq8 * af + 0x800000u) >> 24;
+                    let gg = (gq8 * af + 0x800000u) >> 24;
+                    let bb = (bq8 * af + 0x800000u) >> 24;
                     row[i] = (aa << 24) | (rr << 16) | (gg << 8) | bb;
                 }
                 tq += dtq;

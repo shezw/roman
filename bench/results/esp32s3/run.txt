@@ -1,13 +1,13 @@
 2026-12-28, VaporKit Dew V84, ESP32-S3 (QFN56) rev0.2, 240 MHz, 8 MiB Octal PSRAM (80 MHz), 32 KiB I-cache
-Aster 6439525 (MCU_OPTIMIZE=ON), Roman Round-3 (integer HSL/dodge/burn, fractional-clip fast path), Cairo 1.18.6, Pixman 0.46.4, cxc2 0.2
+Aster fe9dab9 (MCU_OPTIMIZE=ON), Roman Round-7 (no-PIC/no-semantic-interposition inline, 1-ch tint bilinear, Q20 gradient, SWAR ADD, branchless ink, 2x dst_in/dst_out), Cairo 1.18.6, Pixman 0.46.4, cxc2 0.2
 ESP-IDF 5.5.5, xtensa-esp32s3-elf-gcc 14.2.0 (app/Roman -O2, Cairo/Pixman -O3 + Xtensa row opts)
 Serial host: Intel Mac (192.168.100.191), port /dev/cu.usbmodem5CF91492021, MAC 44:bd:8d:6a:38:6c
 5 rounds, 3 cycles (300 for round_build_only), 3 warmups, esp_timer_get_time
 Flashed app slot 0x10000 via vaporKitDew/flash.py
 App image SHA-256:
 68e67d8153f7005f2e7e6a228b4a5688d46c2ad44504a65ccd120ca655cdba17  cairo (1077248 B)
-d2eb2936e828e7ff2400fd98079c5202e1743b1bd66f08e50af6341d97b2fdae  roman_r3 (339888 B)
+61a01fe76467fe0170896c25c80307944b03aa393d58c12ffbd62547813a868c  roman_r7 (343888 B)
 Main task stack (CONFIG_ESP_MAIN_TASK_STACK_SIZE=65536):
 cairo: unused 28540 B (peak used 36996 B)
 roman: unused 43084 B (peak used 22452 B)
-Pixel validation: PASS 62 cases, 5 rounds, 2 builds (roman faster in 52/62 cases, 19/19 UI scenes, 16/16 CSS blend modes).
+Pixel validation: PASS 62 cases, 5 rounds, 2 builds (roman faster in 62/62 cases, 19/19 UI scenes, 16/16 CSS blend modes).
