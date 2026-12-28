@@ -1,0 +1,368 @@
+//    Roman · CX Language
+//    libs/roman/tests/roman_test.cx    2026-12-27
+//     ______     __  __     ______     ______     __     __
+//    /\  ___\   /\ \_\ \   /\  ___\   /\___  \   /\ \  _ \ \
+//    \ \___  \  \ \  __ \  \ \  __\   \/_/  /__  \ \ \/ ".\ \
+//     \/\_____\  \ \_\ \_\  \ \_____\   /\_____\  \ \__/".~\_\
+//      \/_____/   \/_/\/_/   \/_____/   \/_____/   \/_/   \/_/.com
+//
+//    @link    : https://shezw.com
+//    @author  : shezw
+//    @email   : hello@shezw.com
+
+import roman;
+
+test "borrow storage, protect row ends, invalidate on bad reattach" {
+    u32[17] buffer;
+    for (i32 i = 0; i < 17; i++) { buffer[i] = 0xdeadbeefu; }
+    Roman c;
+    let p = slice_from(&buffer[1], 13);
+    assert(c.attach(p, 3, 3, 5), "no padding required after the last pixel");
+    c.rect(-20, -10, 64, 64, 0xff123456u);
+    assert(!c.attach(p, 3, 3, 2), "stride too short");
+    c.paint(0xffffffffu);
+    assert(!c.attach(p, 4, 3, 5), "truncated last row");
+    assert(!c.attach(p, 1, 1048576, 2147483647), "large span cannot wrap");
+    assert(!c.attach(p, 0, 1, 1), "zero width");
+    assert(!c.attach(p, 1, -1, 1), "negative height");
+    for (i32 i = 0; i < 17; i++) {
+        bool inside = i >= 1 && i <= 13 && (i - 1) % 5 < 3;
+        assert(buffer[i] == (inside ? 0xff123456u : 0xdeadbeefu), "guard or pixel");
+    }
+}
+
+test "straight paint, premultiplied storage and repeated over" {
+    u32[3] p;
+    Roman c;
+    assert(c.attach(p, 3, 1, 3), "target");
+    c.rect(0, 0, 2, 1, 0x80ff0000u);
+    c.rect(1, 0, 2, 1, 0x800000ffu);
+    c.paint(0x00ff00ffu);
+    assert(p[0] == 0x80800000u && p[2] == 0x80000080u, "premultiply");
+    assert(p[1] == 0xc0400080u, "half blue over half red");
+    c.rect(2, 0, 1, 1, 0x800000ffu);
+    assert(p[2] == 0xc00000c0u, "128, 192 accumulation");
+}
+
+test "clips intersect before quantization to alpha; no inherited mutation" {
+    u32[12] p;
+    Roman c;
+    Roman a;
+    Roman b;
+    assert(c.attach(p, 4, 3, 4), "target");
+    a.clip_from(c, 1.5, 0, 2, 3);
+    b.clip_from(a, -2, 1.25, 5, 0.5);
+    b.rect(1.5, 1, 3, 1, 0xffffffffu);
+    assert(p[5] == 0x40404040u && p[6] == 0x80808080u, "quarter and half");
+    assert(p[4] == 0u && p[7] == 0u && p[2] == 0u && p[10] == 0u, "outside");
+    b.clip_from(a, 0, 0, 1, 1);
+    b.paint(0xffffffffu);
+    c.rect(0, 0, 1, 1, 0xffabcdefu);
+    assert(p[0] == 0xffabcdefu && p[1] == 0u, "empty clip and parent intact");
+}
+
+test "degenerate geometry and subpixel overlaps" {
+    u32[4] p;
+    Roman c;
+    assert(c.attach(p, 2, 2, 2), "target");
+    c.rect(0, 0, 0, 20, 0xffffffffu);
+    c.rect(1, 1, -1, 1, 0xffffffffu);
+    c.rect(2, 0, 20, 20, 0xffffffffu);
+    c.rect(-1048576, 0, 1048576, 2, 0xffffffffu);
+    c.rect(0.25, 0.25, 0.5, 0.25, 0xffffffffu);
+    c.rect(1, 1, 0.0625, 0.0625, 0xffffffffu);
+    assert(p[0] == 0x20202020u && p[3] == 0x01010101u, "1/8 and 1/256");
+    assert(p[1] == 0u && p[2] == 0u, "untouched");
+}
+
+test "independent corner axes, proportional fitting and reusable box" {
+    u32[64] p;
+    u32[64] q;
+    Roman c;
+    Roman d;
+    RomanBox b;
+    assert(c.attach(p, 8, 8, 8) && d.attach(q, 8, 8, 8), "targets");
+    assert(sizeof<RomanBox>() == 48, "twelve f32 fields");
+    b.set(0, 0, 8, 8);
+    b.top_left.set(12, 8);
+    b.top_right.set(4, 2);
+    b.bottom_right.set(8, 14);
+    b.bottom_left.set(-5, 12);
+    c.fill(b, 0xffffffffu);
+    assert(b.top_left.x == 12 && b.bottom_right.y == 14, "draw preserves geometry");
+    b.top_left.set(6, 4);
+    b.top_right.set(2, 1);
+    b.bottom_right.set(4, 7);
+    d.fill(b, 0xffffffffu);
+    for (i32 i = 0; i < 64; i++) { assert(p[i] == q[i], "same fitted geometry"); }
+    assert(p[0] == 0u && p[56] == 0xffffffffu && p[63] == 0u, "orientation");
+    assert(p[7] != 0u && p[7] != 0xffffffffu, "elliptical corner");
+    c.rect(0, 0, 8, 8, 0xffffffffu, radius: 10000);
+    d.rect(0, 0, 8, 8, 0xffffffffu, radius: 4);
+    for (i32 i = 0; i < 64; i++) { assert(p[i] == q[i], "large radius"); }
+}
+
+test "a translucent shape crossing tile boundaries is shaded exactly once" {
+    u32[17 * 12] whole;
+    u32[17 * 12] tiled;
+    Roman a;
+    Roman b;
+    Roman tile;
+    RomanBox shape;
+    assert(a.attach(whole, 15, 12, 17) && b.attach(tiled, 15, 12, 17), "targets");
+    a.paint(0x953399ccu);
+    b.paint(0x953399ccu);
+    shape.set(-2.375, -0.5, 18, 11.875);
+    shape.top_left.set(12, 4.5);
+    shape.top_right.set(4.5, 8);
+    shape.bottom_left.set(8, 6);
+    shape.bottom_right.set(9, 1.25);
+    a.fill(shape, 0xbeefac48u);
+    for (i32 y = 0; y < 12; y += 3) {
+        for (i32 x = 0; x < 15; x += 5) {
+            tile.clip_from(b, x as <f32>, y as <f32>, 5, 3);
+            tile.fill(shape, 0xbeefac48u);
+        }
+    }
+    for (i32 i = 0; i < 17 * 12; i++) { assert(whole[i] == tiled[i], "tile seam"); }
+}
+
+test "maximum arc products and a narrow view at the bottom of a circle" {
+    u32[8] p;
+    Roman c;
+    assert(c.attach(p, 4, 2, 4), "target");
+    c.rect(-2048, -4095, 4096, 4096, 0xffffffffu, radius: 2048);
+    assert(p[0] == 0xffffffffu && p[3] == 0xffffffffu && p[4] == 0u, "bottom edge");
+    c.rect(-2048, -2048, 4095.9375, 4096, 0xff1756aau, radius: 2048);
+    for (i32 i = 0; i < 8; i++) { assert(p[i] == 0xff1756aau, "fitted centre"); }
+}
+
+test "premultiplied source rows preserve transparent pixels, opacity and padding" {
+    u32[4] dst;
+    u32[3] src;
+    for (i32 i = 0; i < 4; i++) { dst[i] = 0xff0000ffu; }
+    src[0] = 0xffff0000u;
+    src[1] = 0x80800000u;
+    src[2] = 0u;
+    roman_over_row(&dst[0], &src[0], 3, 128u);
+    assert(dst[0] == 0xff80007fu && dst[1] == 0xff4000bfu, "associated alpha");
+    assert(dst[2] == 0xff0000ffu && dst[3] == 0xff0000ffu, "outside");
+    roman_over_row(&dst[0], &src[0], 1, 255u);
+    assert(dst[0] == src[0], "opaque");
+}
+
+test "premultiplied image sampling preserves absolute phase across tiles" {
+    u32[5] data;
+    data[0] = 0xff000000u;
+    data[1] = 0xffff0000u;
+    data[2] = 0xdeadbeefu;
+    data[3] = 0xff00ff00u;
+    data[4] = 0xff0000ffu;
+    RomanImage img;
+    assert(img.attach(data,2,2,3), "source stride");
+    u32[25] full;
+    u32[25] tiled;
+    Roman a;
+    Roman b;
+    Roman part;
+    assert(a.attach(full,5,5,5) && b.attach(tiled,5,5,5), "bind");
+    a.image(img,0,0,5,5);
+    assert(full[12] == 0xff3f3f3fu && full[24] == data[4], "bilinear and pad");
+    for (i32 x=0; x<5; x++) {
+        part.clip_from(b,x as <f32>,0,1,5);
+        part.image(img,0,0,5,5);
+    }
+    for (i32 i=0; i<25; i++) { assert(tiled[i]==full[i], "phase"); }
+    b.image(img,0,0,5,5,nearest:true);
+    assert(tiled[12]==data[4], "nearest");
+    assert(!img.attach(data,3,2,3), "truncated");
+    b.image(img,0,0,5,5);
+    assert(tiled[12]==data[4], "invalid rebind");
+}
+
+test "subpixel borders shade a thin ring only once" {
+    u32[16] pixels;
+    Roman frame;
+    assert(frame.attach(pixels,4,4,4), "bind");
+    RomanBox box;
+    RomanBox hole;
+    box.set(0,0,4,4);
+    hole.set(0.5,0.5,3,3);
+    frame.border(box,hole,0x80ff0000u);
+    assert(pixels[0]==0x60600000u && pixels[1]==0x40400000u && pixels[5]==0u, "coverage");
+}
+
+test "a folded translucent round stroke blends its join once" {
+    u32[81] pixels;
+    Roman frame;
+    assert(frame.attach(pixels,9,9,9), "bind");
+    RomanPoint[3] points;
+    points[0].x = 2.5;
+    points[0].y = 4.5;
+    points[1].x = 6.5;
+    points[1].y = 4.5;
+    points[2].x = 2.5;
+    points[2].y = 4.5;
+    frame.polyline(points,2,0x80ff0000u);
+    assert(pixels[40] == 0x80800000u && pixels[42] == 0x80800000u, "join");
+    assert(pixels[39] == pixels[41] && pixels[22]==0u, "symmetric sides");
+}
+
+test "two contours, open paths, winding and explicit workspace" {
+    RomanPath path;
+    RomanEdge[8] storage;
+    path.attach(slice_from(&storage[0],8));
+    for (i32 i = 1; i <= 3; i+=2) {
+        let l = i as <f32>;
+        let r = 10-l;
+        path.move_to(l,l);
+        path.line_to(r,l);
+        path.line_to(r,r);
+        path.line_to(l,r);
+    }
+    path.finish();
+    assert(path.count == 8, "fill closes each contour");
+    u32[100] p;
+    Roman canvas;
+    assert(canvas.attach(slice_from(&p[0],100),10,10,10), "target");
+    canvas.fill_path(path,0xffff0000u,true);
+    assert(p[11] == 0xffff0000u && p[44] == 0u && p[99] == 0u,"even odd");
+    canvas.fill_path(path,0x8000ff00u);
+    assert(p[44] == 0x80008000u, "nonzero winding composites once");
+    canvas.paint(0xff000000u);
+    canvas.stroke_path(path,0xffffffffu,2,true);
+    assert(p[51] == 0xff000000u && p[58] == 0xffffffffu,"implicit close does not stroke");
+
+    path.attach(slice_from(&storage[0],2));
+    path.move_to(0,0);
+    path.cubic_to(0,9,9,9,9,0);
+    path.finish();
+    assert(path.count > 2, "size even on short storage");
+    canvas.fill_path(path,0xff0000ffu);
+    assert(p[22] == 0xff000000u, "no partial path written");
+}
+
+test "cubic subdivision, interior coverage and tile origins" {
+    RomanEdge[64] storage;
+    RomanPath path;
+    path.attach(slice_from(&storage[0],64));
+    path.move_to(2,10);
+    path.cubic_to(2,0,60,0,60,10);
+    path.line_to(60,14);
+    path.line_to(2,14);
+    path.finish(true);
+    u32[1024] whole;
+    u32[1024] split;
+    Roman canvas;
+    Roman tile;
+    assert(canvas.attach(slice_from(&whole[0],1024),64,16,64), "whole");
+    canvas.fill_path(path,0xff4280ffu);
+    canvas.stroke_path(path,0x80ffffffu,1.25);
+    assert(whole[32] == 0u && whole[8*64+32] == 0xff4280ffu, "inside curve");
+    assert(canvas.attach(slice_from(&split[0],1024),64,16,64), "split");
+    for (i32 x = 0; x < 64; x+=11) {
+        tile.clip_from(canvas,x as <f32>,0,11,16);
+        tile.fill_path(path,0xff4280ffu);
+        tile.stroke_path(path,0x80ffffffu,1.25);
+    }
+    for (i32 i = 0; i < 1024; i++) { assert(whole[i] == split[i],"tile seam"); }
+}
+
+test "clip the result, not the input, for Porter-Duff and opaque destinations" {
+    u32[3] src;
+    u32[3] dst;
+    u32[3] mask;
+    for (i32 i = 0; i < 3; i++) { dst[i] = 0xff0000ffu; }
+    mask[0] = 0xff000000u;
+    mask[1] = 0x80000000u;
+    roman_composite_row(&dst[0],&src[0],&mask[0],3,ROMAN_SRC,0,3,0,1,false);
+    assert(dst[0] == 0u && dst[1] == 0x7f00007fu && dst[2] == 0xff0000ffu,"masked clear");
+    roman_composite_row(&dst[0],&src[0],null,3,ROMAN_IN,1,2.5,0,1,true);
+    assert(dst[0] == 0xff000000u && dst[1] == 0xff000000u && dst[2] == 0xff00007fu,"fractional opaque clip");
+    let red = 0x80800000u;
+    let blue = 0xff0000ffu;
+    assert(roman_compose(red,blue,ROMAN_ATOP) == 0xff80007fu,"atop");
+    assert(roman_compose(red,blue,ROMAN_XOR) == 0x7f00007fu,"xor");
+    assert(roman_compose(red,blue,ROMAN_MULTIPLY) == 0xff00007fu,"multiply");
+    assert(roman_compose(red,blue,ROMAN_SCREEN) == 0xff8000ffu,"screen");
+    assert(roman_compose(red,blue,ROMAN_OVERLAY) == blue,"overlay");
+    assert(roman_compose(red,blue,ROMAN_DARKEN) == 0xff00007fu,"darken");
+    assert(roman_compose(red,blue,ROMAN_LIGHTEN) == 0xff8000ffu,"lighten");
+    assert(roman_compose(red,red,ROMAN_ADD) == 0xffff0000u,"channel saturation");
+}
+
+test "A8 ink, alpha extraction, subpixel shadows and inverse masks" {
+    u8[4] m;
+    m[1] = 255;
+    m[2] = 255;
+    u32[2] dst;
+    u8[2] a;
+    roman_ink_row(&dst[0],null,&m[0],2,0x80ff0000u);
+    roman_ink_row(null,&a[0],&m[0],2,0x80ff0000u);
+    assert(dst[0] == 0u && dst[1] == 0x80800000u && a[1] == 128,"ink");
+    roman_tint_row(&dst[0],1,&m[0],2,64u,64u,false,true,0xff0000ffu);
+    roman_tint_row(&dst[1],1,&m[0],2,0u,0u,true,false,0xff00ff00u);
+    assert(dst[0] == 0x7f00007fu && dst[1] == 0xff00ff00u,"tint");
+    roman_extract_alpha(&dst[0],&a[0],2);
+    assert(a[0] == 127 && a[1] == 255,"alpha plane");
+}
+
+test "normalized Q16 and sliding boxes have a transparent exterior" {
+    u8[6] pixels;
+    u8[6] scratch;
+    u32[3] weights;
+    weights[0] = 16384u;
+    weights[1] = 32768u;
+    weights[2] = 16384u;
+    pixels[1] = 255;
+    pixels[5] = 77;
+    assert(roman_filter(&pixels[0],&scratch[0],5,1,1,1,&weights[0]),"separable filter");
+    assert(pixels[0] == 32 && pixels[1] == 64 && pixels[2] == 32 && pixels[5] == 77,"edge");
+    weights[0] = 0u;
+    assert(!roman_filter(&pixels[0],&scratch[0],5,1,1,1,&weights[0]),"invalid normalization");
+    pixels[0] = 255;
+    assert(roman_filter(&pixels[0],&scratch[0],1,1,1,2,null),"box larger than source");
+    assert(pixels[0] == 10 && pixels[1] == 64,"bounded sliding window");
+}
+
+test "repeat, rotated finite coverage and padded pattern sources" {
+    u32[3] texels;
+    texels[0] = 0xffff0000u;
+    texels[1] = 0xff00ff00u;
+    texels[2] = 0xdeadbeefu;
+    f64[6] m;
+    m[0] = 0.5;
+    m[3] = 1;
+    u32[2] dst;
+    dst[0] = 0xffffffffu;
+    dst[1] = 0xffffffffu;
+    roman_pattern_row(&dst[0],2,&texels[0],2,1,3,&m[0],-1,0,1u,false,255u);
+    assert(dst[0] == texels[1] && dst[1] == texels[0],"negative phase");
+    m[0] = 1;
+    m[2] = -1;
+    roman_pattern_row(&dst[0],1,&texels[0],2,1,3,&m[0],0,0,0u,true,255u);
+    assert(dst[0] == 0x80404000u && dst[1] == texels[0],"half-pixel diagonal");
+}
+
+test "dash phase continues across bends and restarts on each contour" {
+    RomanEdge[8] segments;
+    RomanEdge[8] pieces;
+    f64[2] lengths;
+    lengths[0] = 4;
+    lengths[1] = 2;
+    RomanPath src;
+    src.attach(segments);
+    src.move_to(0,0);
+    src.line_to(2,0);
+    src.line_to(2,6);
+    src.move_to(10,0);
+    src.line_to(18,0);
+    src.finish();
+    RomanPath dst;
+    dst.attach(pieces);
+    assert(dst.dash(src,&lengths[0],2,0,1) && dst.count == 5,"split contours");
+    assert(!pieces[0].tail && pieces[1].head == 0 && pieces[1].v == 2,"round join at bend");
+    assert(pieces[2].y == 4 && pieces[3].x == 10 && pieces[3].u == 14,"restart");
+    dst.attach(slice_from(&pieces[0],1));
+    assert(!dst.dash(src,&lengths[0],2,0,1) && dst.count == 5,"report required capacity");
+}

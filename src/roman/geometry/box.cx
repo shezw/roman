@@ -1,0 +1,82 @@
+pub struct RomanRadius {
+    f32 x;
+    f32 y;
+
+    fn set(f32 x, f32 y) {
+        self.x = x;
+        self.y = y;
+    }
+}
+
+pub struct RomanBox {
+    f32 x;
+    f32 y;
+    f32 width;
+    f32 height;
+    RomanRadius top_left;
+    RomanRadius top_right;
+    RomanRadius bottom_right;
+    RomanRadius bottom_left;
+
+    fn set(f32 x, f32 y, f32 width, f32 height, f32 radius = 0) {
+        self.x = x;
+        self.y = y;
+        self.width = width;
+        self.height = height;
+        self.top_left.set(radius, radius);
+        self.top_right.set(radius, radius);
+        self.bottom_right.set(radius, radius);
+        self.bottom_left.set(radius, radius);
+    }
+}
+
+pub fn roman_min(i32 a, i32 b) -> i32 { return a < b ? a : b; }
+pub fn roman_max(i32 a, i32 b) -> i32 { return a > b ? a : b; }
+
+// Snap endpoints individually. Halfway cases go towards increasing coordinates,
+// so translating a box by an integer across the origin preserves its coverage.
+priv fn roman_snap(f32 v) -> i32 {
+    f32 scaled = v * 16;
+    i32 n = scaled as <i32>;
+    f32 fraction = scaled - (n as <f32>);
+    f32 half = 0.5;
+    return fraction >= half ? n + 1 : (fraction < -half ? n - 1 : n);
+}
+
+// Half-open intervals in sixteenths of a pixel.
+pub struct RomanBounds {
+    i32 left;
+    i32 top;
+    i32 right;
+    i32 bottom;
+
+    fn empty() {
+        self.left = 0;
+        self.top = 0;
+        self.right = 0;
+        self.bottom = 0;
+    }
+
+    fn set(f32 x, f32 y, f32 w, f32 h) {
+        if !(w > 0 && h > 0 && w <= 1048576 && h <= 1048576 &&
+             x >= -1048576 && x <= 1048576 && y >= -1048576 && y <= 1048576) {
+            self.empty();
+            return;
+        }
+        self.left = roman_snap(x);
+        self.top = roman_snap(y);
+        self.right = roman_snap(x + w);
+        self.bottom = roman_snap(y + h);
+    }
+
+    fn crop(RomanBounds a, RomanBounds b) {
+        self.left = roman_max(a.left, b.left);
+        self.top = roman_max(a.top, b.top);
+        self.right = roman_min(a.right, b.right);
+        self.bottom = roman_min(a.bottom, b.bottom);
+    }
+
+    const fn visible() -> bool {
+        return self.left < self.right && self.top < self.bottom;
+    }
+}

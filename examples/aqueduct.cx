@@ -1,0 +1,117 @@
+//    Roman · CX Language
+//    libs/roman/examples/aqueduct.cx    2026-12-27
+//     ______     __  __     ______     ______     __     __
+//    /\  ___\   /\ \_\ \   /\  ___\   /\___  \   /\ \  _ \ \
+//    \ \___  \  \ \  __ \  \ \  __\   \/_/  /__  \ \ \/ ".\ \
+//     \/\_____\  \ \_\ \_\  \ \_____\   /\_____\  \ \__/".~\_\
+//      \/_____/   \/_/\/_/   \/_____/   \/_____/   \/_/   \/_/.com
+//
+//    @link    : https://shezw.com
+//    @author  : shezw
+//    @email   : hello@shezw.com
+
+import roman;
+extern "C" include "stdio.h";
+
+// All coordinates are in pixels. The host only transports the finished image.
+priv u32[960 * 540] image;
+
+fn arch(Roman c, f32 center, f32 y, f32 radius, f32 bottom, u32 color) {
+    RomanBox b;
+    b.set(center - radius, y, radius * 2, bottom - y);
+    b.top_left.set(radius, radius);
+    b.top_right.set(radius, radius);
+    c.fill(b, color);
+}
+
+fn cypress(Roman c, f32 x, f32 y, f32 r) {
+    c.rect(x - 2, y + r * 6, 4, r * 6, 0xff102c37u);
+    RomanBox tree;
+    tree.set(x - r, y, 2 * r, 11 * r);
+    tree.top_left.set(r, r * 8);
+    tree.top_right.set(r, r * 8);
+    tree.bottom_left.set(r, r * 3);
+    tree.bottom_right.set(r, r * 3);
+    c.fill(tree, 0xff102c37u);
+}
+
+fn scene(Roman c) {
+    c.paint(0xffffdfa3u);
+    c.rect(547, 46, 250, 250, 0xffff6036u, radius: 125);
+    Roman haze;
+    haze.clip_from(c, 0, 140, 960, 90);
+    for (i32 i = 0; i < 6; i++) {
+        let n = i as <f32>;
+        haze.rect(0, 140 + n * 15, 960, 4 + n, 0x55ffdc84u);
+    }
+    c.rect(65, 107, 219, 9, 0xaffff8d4u, radius: 5);
+    c.rect(126, 90, 94, 26, 0xfffff4cbu, radius: 13);
+    c.rect(213, 139, 175, 5, 0xc0fff8d4u, radius: 3);
+    c.rect(747, 115, 160, 8, 0xc0fff8d4u, radius: 4);
+
+    // Two tiers of stone, with a light rim and an offset reveal.
+    c.rect(0, 201, 960, 205, 0xff344457u);
+    c.rect(0, 196, 960, 7, 0xffbc543eu);
+    for (i32 i = 0; i < 10; i++) {
+        let x = 48 + (i as <f32>) * 96;
+        arch(c, x, 210, 37, 254, 0xfff38b50u);
+        arch(c, x + 4, 212, 33, 254, 0xff9a4141u);
+        arch(c, x + 1, 216, 30, 254, 0xffffbe68u);
+    }
+    c.rect(0, 254, 960, 6, 0xffdd6947u);
+    c.rect(0, 260, 960, 4, 0xff1e3242u);
+    for (i32 i = 0; i < 5; i++) {
+        let x = 96 + (i as <f32>) * 192;
+        arch(c, x, 269, 85, 405, 0xffd96447u);
+        arch(c, x + 3, 271, 82, 405, 0xff1e3242u);
+        arch(c, x, 274, 77, 405, 0xff944042u);
+        arch(c, x - 5, 278, 72, 405, 0xffffa758u);
+        Roman valley;
+        valley.clip_from(c, x - 77, 352, 144, 53);
+        valley.rect(x - 137, 356 + (i % 3) as <f32> * 7, 210, 107, 0xffe76847u, radius: 53);
+        valley.rect(x - 28, 368, 172, 88, 0xffb94b46u, radius: 44);
+        valley.rect(x - 100, 386, 260, 80, 0xff804052u, radius: 40);
+        c.rect(x - 112, 342, 32, 5, 0xffe3794au);
+        c.rect(x - 112, 347, 32, 3, 0xff1e3242u);
+        c.rect(x - 85, 350, 5, 55, 0xffd96447u);
+    }
+    c.rect(0, 405, 960, 135, 0xff207477u);
+    c.rect(0, 405, 960, 3, 0xffffba64u);
+    for (i32 i = 0; i < 5; i++) {
+        let x = 96 + (i as <f32>) * 192;
+        c.rect(x - 120, 399, 48, 13, 0xff182f40u, radius: 2);
+        c.rect(x - 116, 412, 40, 132, 0x82203347u);
+        c.rect(x - 70, 411, 132, 5, 0xc0f69050u, radius: 3);
+        c.rect(x - 32, 420, 84, 4, 0x99ffac5fu, radius: 2);
+    }
+    for (i32 i = 0; i < 32; i++) {
+        let x = ((i * 137) % 1000 - 70) as <f32>;
+        let y = (427 + (i * 37) % 109) as <f32>;
+        c.rect(x, y, 28 + (i % 5) as <f32> * 28, 3, 0x882f9890u, radius: 2);
+    }
+    for (i32 i = 0; i < 10; i++) {
+        let n = i as <f32>;
+        c.rect(605 + n * 4 + (i % 3) as <f32> * 11, 414 + n * 11,
+               124 - n * 9, 6 - n * 0.375, 0xcaffc761u, radius: 3);
+    }
+    cypress(c, 40, 167, 26);
+    cypress(c, 88, 244, 19);
+    cypress(c, 121, 324, 13);
+    cypress(c, 923, 352, 15);
+    c.rect(-141, 454, 321, 182, 0xff102c37u, radius: 91);
+    c.rect(-30, 493, 304, 136, 0xff102c37u, radius: 68);
+    c.rect(854, 509, 194, 112, 0xff102c37u, radius: 56);
+}
+
+fn main() {
+    Roman canvas;
+    assert(canvas.attach(image, 960, 540, 960), "image");
+    scene(canvas);
+    _ = printf("P6\n960 540\n255\n");
+    for (i32 i = 0; i < 960 * 540; i++) {
+        let p = image[i];
+        _ = putchar(((p >> 16) & 255u) as <i32>);
+        _ = putchar(((p >> 8) & 255u) as <i32>);
+        _ = putchar((p & 255u) as <i32>);
+    }
+}

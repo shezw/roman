@@ -1,0 +1,57 @@
+import roman;
+import roman.scene;
+
+test "scene damage spans old and new tiles and repaints overlaps" {
+    RomanScene scene;
+    RomanItem[2] items;
+    u32[390*66] pixels;
+    u8[8] map;
+    assert(!scene.attach(pixels,389,66,390,items,slice_from(&map[0],7),0xff101010u),"short map");
+    assert(scene.attach(pixels,389,66,390,items,map,0xff101010u),"attach");
+    RomanBox box;
+    box.set(4,4,30,16,3);
+    assert(scene.put(0,box,0xffff0000u),"base");
+    box.set(8,8,360,4);
+    assert(scene.put(1,box,0x8000ff00u),"foreground");
+    assert(scene.render()==8 && scene.render()==0,"first frame then clean");
+    assert(pixels[9*390+10]==0xff7f8000u,"overlap");
+    box.set(350,4,30,16,3);
+    assert(scene.put(0,box,0xffff0000u) && scene.render()==2,"skip intervening tile");
+    assert(pixels[9*390+10]==0xff088808u && pixels[9*390+360]==0xff7f8000u,"old and new");
+    assert(scene.put(0,box,0u) && scene.render()==1,"remove");
+    assert(pixels[9*390+360]==0xff088808u && pixels[65*390+388]==0xff101010u,"background");
+}
+
+test "blend endpoints and straight gradient stops" {
+    for (u32 op=ROMAN_MULTIPLY;op<=ROMAN_LUMINOSITY;op++) {
+        assert(roman_compose(0x80408020u,0u,op)==0x80408020u,"transparent destination");
+        assert(roman_compose(0u,0x80408020u,op)==0x80408020u,"transparent source");
+    }
+    assert(roman_compose(0xffff0000u,0xff00ff00u,ROMAN_DIFFERENCE)==0xffffff00u,"difference");
+    assert(roman_compose(0xffffffffu,0xff000000u,ROMAN_COLOR_DODGE)==0xff000000u,"dodge black");
+    assert(roman_compose(0xff000000u,0xffffffffu,ROMAN_COLOR_BURN)==0xffffffffu,"burn white");
+    RomanStop[2] stops;
+    stops[0].color=0xffff0000u;
+    stops[1].offset=1;
+    stops[1].color=0x000000ffu;
+    RomanInk ink;
+    ink.a=1;
+    ink.stops=stops;
+    assert(ink.sample(0.5,0)==0x80400040u,"associate after interpolation");
+}
+
+test "inverse projection fades to transparent without sampling padding" {
+    f64[9] inverse;
+    inverse[0]=1; inverse[4]=1; inverse[8]=1;
+    inverse[2]=-0.5;
+    u32[3] texels;
+    texels[0]=0xffffffffu;
+    texels[1]=0xdeadbeefu;
+    texels[2]=0xff000000u;
+    u32[3] out;
+    roman_project_row(&out[0],3,&texels[0],1,2,2,&inverse[0],0,0);
+    assert(out[0]==0x80808080u && out[1]==0x80808080u && out[2]==0u,"both edges half covered");
+    inverse[8]=0;
+    roman_project_row(&out[0],3,&texels[0],1,2,2,&inverse[0],0,0);
+    assert(out[0]==0u && out[1]==0u && out[2]==0u,"projective horizon");
+}

@@ -1,0 +1,102 @@
+import roman.raster.path;
+import roman.raster.coverage;
+
+// Borrowed view. The only draw state is the intersection of rectangular clips.
+pub struct Roman {
+    priv u32[] pixels;
+    priv usize stride;
+    priv RomanBounds bounds;
+
+    // Length and stride count u32 pixels. Padding after the last row is optional.
+    fn attach(u32[] pixels, i32 width, i32 height, i32 stride_pixels) -> bool {
+        self.bounds.empty();
+        if pixels.ptr == null || width <= 0 || height <= 0 || stride_pixels < width ||
+           width > 1048576 || height > 1048576 { return false; }
+        let needed = ((height - 1) as <u64>) * (stride_pixels as <u64>) + (width as <u64>);
+        if needed > (pixels.len as <u64>) { return false; }
+        self.pixels = pixels;
+        self.stride = stride_pixels as <usize>;
+        self.bounds.right = width * 16;
+        self.bounds.bottom = height * 16;
+        return true;
+    }
+
+    // Coordinates stay in the parent's device space. No save/restore stack.
+    fn clip_from(Roman parent, f32 x, f32 y, f32 width, f32 height) {
+        RomanBounds region;
+        region.set(x, y, width, height);
+        self.bounds.crop(region, parent.bounds);
+        self.pixels = parent.pixels;
+        self.stride = parent.stride;
+    }
+
+    fn paint(u32 argb) {
+        if !self.bounds.visible() || (argb >> 24) == 0u { return; }
+        roman_rectangle(self.pixels, self.stride, self.bounds, roman_premultiply(argb));
+    }
+
+    fn rect(f32 x, f32 y, f32 width, f32 height, u32 argb, f32 radius = 0) {
+        RomanBox box;
+        box.set(x, y, width, height, radius);
+        self.fill(box, argb);
+    }
+
+    fn fill(RomanBox box, u32 argb) {
+        if !self.bounds.visible() || (argb >> 24) == 0u { return; }
+        RomanBounds device;
+        device.set(box.x, box.y, box.width, box.height);
+        RomanBounds area;
+        area.crop(device, self.bounds);
+        if !area.visible() { return; }
+
+        let src = roman_premultiply(argb);
+        RomanArcs arcs;
+        arcs.prepare(box, device);
+        if arcs.top == 0 && arcs.bottom == 0 {
+            roman_rectangle(self.pixels, self.stride, area, src);
+        } else {
+            arcs.draw(self.pixels, self.stride, area, device, src);
+        }
+    }
+
+    // Caller supplies a nested inner box. The hole never clears earlier content.
+    fn border(RomanBox outer, RomanBox inner, u32 argb) {
+        if !self.bounds.visible() || (argb >> 24) == 0u { return; }
+        if inner.width <= 0 || inner.height <= 0 { self.fill(outer,argb); return; }
+        roman_border(self.pixels, self.stride, self.bounds, outer, inner, argb);
+    }
+
+    // Source and destination storage must not overlap.
+    fn image(RomanImage source, f32 x, f32 y, f32 w, f32 h, u8 opacity = 255, bool nearest = false) {
+        if opacity == 0 || !source.valid() || !self.bounds.visible() { return; }
+        RomanBounds device;
+        RomanBounds area;
+        device.set(x,y,w,h);
+        area.crop(device,self.bounds);
+        if !area.visible() { return; }
+        for (i32 j = area.top >> 4; j*16 < area.bottom; j++) {
+            let top = j*16 > area.top ? j*16 : area.top;
+            let end = j*16+16 < area.bottom ? j*16+16 : area.bottom;
+            source.row(&self.pixels[(j as <usize>)*self.stride], j, area.left, area.right, end-top,
+                       x,y,w,h,nearest,opacity as <u32>);
+        }
+    }
+
+    fn polyline(RomanPoint[] points, f32 width, u32 argb) {
+        if !self.bounds.visible() { return; }
+        roman_polyline(self.pixels,self.stride,self.bounds,points,width,argb);
+    }
+
+    fn fill_path(RomanPath path, u32 argb, bool even_odd = false) {
+        RomanInk ink;
+        ink.color = roman_premultiply(argb);
+        roman_raster(self.pixels,self.stride,self.bounds,path,ink,0,0,even_odd,0,false);
+    }
+
+    fn stroke_path(RomanPath path, u32 argb, f32 width, bool flat = false) {
+        if !(width > 0 && width <= 4096) { return; }
+        RomanInk ink;
+        ink.color = roman_premultiply(argb);
+        roman_raster(self.pixels,self.stride,self.bounds,path,ink,0,0,false,width,flat);
+    }
+}

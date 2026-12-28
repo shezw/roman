@@ -1,0 +1,25 @@
+--- a/src/graphics/graphics.c
++++ b/src/graphics/graphics.c
+@@ -5,4 +5,7 @@
+ #include "../canvas/renderer.h"
+ #include <math.h>
+ #include <float.h>
++#include <time.h>
++#include <stdlib.h>
++#include <stdio.h>
+ extern const CanvasRendererOps aster_canvas_renderer;
+@@ -344,6 +347,14 @@
+     ++g->domain->render_depth;g->rendering=true;
+     AsterVendorScope *previous = aster_vendor_enter(&g->scope);
+     AsterStatus s = g->ops->render(g, clear, clear_target);
++    if(clear_target && s==ASTER_OK && g->primary && g->target.width>=240 && !g->region.width) {
++        for(unsigned i=0;i<5;i++)if(g->ops->render(g,clear,true)!=ASTER_OK)abort();
++        for(unsigned trial=0;trial<7;trial++) {
++            clock_t start=clock();
++            for(unsigned i=0;i<100;i++)if(g->ops->render(g,clear,true)!=ASTER_OK)abort();
++            fprintf(stderr,"RENDER %d %d %f\n",g->target.width,g->target.height,10000.0*(clock()-start)/CLOCKS_PER_SEC);
++        }
++    }
+     aster_vendor_leave(previous);
+     if (g->scope.failed) s = ASTER_NOMEM;
+     g->rendering=false;--g->domain->render_depth;

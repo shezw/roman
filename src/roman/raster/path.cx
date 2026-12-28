@@ -1,0 +1,135 @@
+import roman.geometry.path;
+import roman.geometry.box;
+import roman.paint.ink;
+
+// Scatter signed crossings into 32 pixels of subcolumns, then integrate
+// once. Memory is independent of viewport, path length and winding count.
+priv fn fill_band(RomanPath path, i32 left, i32 right, i32 top, i32 bottom,
+                  i32 x, i32 y, bool even_odd, i32* coverage) {
+    f32 half = 0.5;
+    i16[256] delta;
+    let width = (right-x*16)/2;
+    let start = left > x*16 ? (left-x*16)/2 : 0;
+    for (i32 sy = 1; sy < 16; sy+=2) {
+        if y*16+sy < top || y*16+sy >= bottom { continue; }
+        let row = ((y*16+sy) as <f32>)/16;
+        u32[8] bits;
+        for (i32 k = 0; k < 8; k++) { bits[k]=path.intersection ? 0xffffffffu : 0u; }
+        usize i = 0;
+        while i < path.count {
+            let begin = i;
+            let rule = path.edges[i].rule;
+            let odd = rule == 0 ? even_odd : rule == 2;
+            for (i32 k = 0; k < width; k++) { delta[k]=0; }
+            while i < path.count {
+                let e = path.edges[i];
+                if i != begin && e.rule != 0 { break; }
+                i++;
+                if (e.y <= row) == (e.v <= row) { continue; }
+                let at = e.x + (row-e.y)/(e.v-e.y)*(e.u-e.x);
+                let col = (at-(x as <f32>))*8;
+                if col > (width as <f32>) { continue; }
+                i32 index = 0;
+                if col > half {
+                    index = col as <i32>;
+                    if col-(index as <f32>) > half { index++; }
+                }
+                if index >= width { continue; }
+                if e.y < e.v { delta[index]++; } else { delta[index]--; }
+            }
+            i32 winding = 0;
+            for (i32 k = 0; k < width; k++) {
+                winding += delta[k];
+                let inside = odd ? (winding & 1) != 0 : winding != 0;
+                let bit = 1u << (k&31);
+                if path.intersection {
+                    if !inside { bits[k>>5] &= ~bit; }
+                } else if inside { bits[k>>5] |= bit; }
+            }
+        }
+        for (i32 k = start; k < width; k++) {
+            if (bits[k>>5] & (1u << (k&31))) != 0u { coverage[k>>3]+=4; }
+        }
+    }
+}
+
+// Union stroke samples before compositing. Internal subdivision vertices
+// have round joins. Flat caps apply only to the two ends of an open run.
+priv fn stroke_band(RomanPath path, i32 left, i32 right, i32 top, i32 bottom,
+                    i32 x, i32 y, f32 radius, bool flat, bool square, i32* coverage) {
+    let r2 = radius*radius;
+    f32 reach = square ? radius*1.415 : radius;
+    for (i32 sy = 2; sy < 16; sy+=4) {
+        if y*16+sy < top || y*16+sy >= bottom { continue; }
+        let row = ((y*16+sy) as <f32>)/16;
+        u32[4] hit;
+        for (i32 q = 0; q < 4; q++) { hit[q] = 0u; }
+        for (usize i = 0; i < path.count; i++) {
+            let e = path.edges[i];
+            if e.implicit || (row+reach < e.y && row+reach < e.v) ||
+               (row-reach > e.y && row-reach > e.v) { continue; }
+            let dx = e.u-e.x;
+            let dy = e.v-e.y;
+            let d2 = dx*dx+dy*dy;
+            let py = row-e.y;
+            let l = (dx > 0 ? e.x : e.u)-reach;
+            let r = (dx > 0 ? e.u : e.x)+reach;
+            if !(r >= (x as <f32>) && l <= ((x+32) as <f32>)) { continue; }
+            i32 k = ((l-(x as <f32>))*4) as <i32>;
+            if k < 0 { k = 0; }
+            for (; k < 128 && x*16+k*4+2 < right; k++) {
+                if x*16+k*4+2 < left { continue; }
+                let col = ((x*16+k*4+2) as <f32>)/16;
+                if col > r { break; }
+                let px = col-e.x;
+                let dot = px*dx+py*dy;
+                if d2 == 0 && (flat || square) { continue; }
+                if (e.head == 1 && dot < 0) || (e.tail && dot > d2) {
+                    if square {
+                        let beyond = dot < 0 ? -dot : dot-d2;
+                        let cross = px*dy-py*dx;
+                        if beyond*beyond <= r2*d2 && cross*cross <= r2*d2 { hit[k>>5] |= 1u << (k&31); }
+                        continue;
+                    }
+                    if flat { continue; }
+                }
+                f32 t = 0;
+                if dot > 0 && d2 > 0 { t = dot >= d2 ? 1 : dot/d2; }
+                let u = px-t*dx;
+                let v = py-t*dy;
+                if u*u+v*v <= r2 { hit[k>>5] |= 1u << (k&31); }
+            }
+        }
+        for (i32 k = 0; k < 128; k++) {
+            if (hit[k>>5] & (1u << (k&31))) != 0u { coverage[k>>2]+=16; }
+        }
+    }
+}
+
+pub fn roman_raster(u32[] pixels, usize stride, RomanBounds clip, RomanPath path, RomanInk ink,
+                    i32 ox, i32 oy, bool even_odd, f32 width, bool flat) {
+    if path.count == 0 || !path.ready() || !clip.visible() { return; }
+    f32 half = 0.5;
+    let left = clip.left+ox*16;
+    let right = clip.right+ox*16;
+    let top = clip.top+oy*16;
+    let bottom = clip.bottom+oy*16;
+    for (i32 y = top>>4; y*16 < bottom; y++) {
+        u32* row = &pixels[((y-oy) as <usize>)*stride];
+        for (i32 x = left>>4; x*16 < right; x+=32) {
+            i32[32] coverage;
+            for (i32 i = 0; i < 32; i++) { coverage[i]=0; }
+            let end = (x+32)*16 < right ? (x+32)*16 : right;
+            if width > 0 {
+                stroke_band(path,left,end,top,bottom,x,y,width/2,flat,ink.square,&coverage[0]);
+            } else {
+                fill_band(path,left,end,top,bottom,x,y,even_odd,&coverage[0]);
+            }
+            for (i32 i = 0; i < 32 && (x+i)*16 < end; i++) {
+                if coverage[i] == 0 { continue; }
+                let pixel = ink.sample((x+i) as <f32> + half, y as <f32> + half);
+                roman_span(row,x+i-ox,x+i-ox+1,pixel,coverage[i]);
+            }
+        }
+    }
+}

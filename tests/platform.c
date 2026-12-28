@@ -1,0 +1,64 @@
+/* Compare the dispatched kernels with the generated scalar code in the same
+ * translation unit. Compile only for tests, with roman-generated.inc on -I. */
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "../c/roman.c"
+
+#ifdef ROMAN_NEON
+static uint32_t seed=46327;
+static uint32_t next_word(void)
+{
+    seed=1664525u*seed+1013904223u;
+    return seed;
+}
+static void rows(void)
+{
+    enum { N=53 };
+    uint32_t src[N],a[N],b[N];
+    for(int n=1;n<N-1;n++)for(unsigned op=0;op<=ROMAN_LUMINOSITY;op++){
+        for(unsigned j=0;j<16;j++){
+            unsigned opacity=j<2?255*j:next_word()>>24;
+            for(int i=0;i<N;i++){
+                src[i]=roman_premultiply(next_word());
+                a[i]=b[i]=roman_premultiply(next_word());
+            }
+            roman_layer_row(a+1,src+1,NULL,n,opacity,op);
+            roman_scalar_layer_row(b+1,src+1,NULL,n,opacity,op);
+            assert(!memcmp(a,b,sizeof a));
+            roman_composite_row(a+1,src+1,NULL,n,op,0,n,0,1,false);
+            roman_scalar_composite_row(b+1,src+1,NULL,n,op,0,n,0,1,false);
+            assert(!memcmp(a,b,sizeof a));
+        }
+    }
+}
+static void filters(void)
+{
+    uint8_t a[19*27*4],b[sizeof a],tmp[sizeof a];
+    uint32_t weights[2049]={0};
+    for(unsigned r=0;r<=1024;r=r<8?r+1:2*r){
+        weights[r]=32768;
+        weights[r*2]+=16384;
+        weights[0]+=16384;
+        for(int pass=0;pass<2;pass++){
+            for(size_t i=0;i<sizeof a;i++)a[i]=b[i]=next_word()>>24;
+            uint32_t *kernel=pass?weights:NULL;
+            assert(roman_filter(a,tmp,19,27,4,r,kernel));
+            assert(roman_scalar_filter(b,tmp,19,27,4,r,kernel));
+            assert(!memcmp(a,b,sizeof a));
+        }
+        memset(weights,0,sizeof weights);
+    }
+    assert(!roman_filter(a,tmp,19,27,4,2,weights));
+}
+#endif
+int main(void)
+{
+#ifdef ROMAN_NEON
+    rows();
+    filters();
+    puts("PASS NEON vs CX scalar: 28 operators, alpha, tails and Q16/box filters");
+#else
+    puts("NEON comparisons skipped on scalar target");
+#endif
+}

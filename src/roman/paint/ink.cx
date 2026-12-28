@@ -1,0 +1,112 @@
+import roman.paint.image;
+
+pub struct RomanStop {
+    f32 offset;
+    u32 color; // straight ARGB; associate after interpolating the stops
+}
+
+// Inverse device mapping. Linear brushes use the first row for t,
+// concentric gradients use both rows and normalized radii.
+pub struct RomanInk {
+    u32 color;
+    RomanStop[] stops;
+    RomanImage texture;
+    bool nearest;
+    bool square;
+    bool radial;
+    u8 spread; // pad, reflect, repeat
+    f32 fx;
+    f32 fy;
+    f32 fr;
+    f32 a;
+    f32 b;
+    f32 c;
+    f32 d;
+    f32 e;
+    f32 f;
+
+    fn sample(f32 x, f32 y) -> u32 {
+        if self.texture.valid() {
+            let texel = self.texture.sample(self.a*x+self.c*y+self.e,self.b*x+self.d*y+self.f,self.nearest);
+            return roman_scale(texel,self.color >> 24);
+        }
+        if self.stops.len == 0 { return self.color; }
+        f32 t = self.a*x+self.c*y+self.e;
+        if self.radial {
+            let v = self.b*x+self.d*y+self.f;
+            // |P - (1-t)F|² = (fr + t(1-fr))². Choose the last
+            // intersection with a non-negative radius, before spread.
+            let u = t-self.fx;
+            let w = v-self.fy;
+            f32 dr = 1-self.fr;
+            let a = self.fx*self.fx+self.fy*self.fy-dr*dr;
+            let b = u*self.fx+w*self.fy-self.fr*dr;
+            let c = u*u+w*w-self.fr*self.fr;
+            if a == 0 {
+                if b == 0 { return 0u; }
+                t = -c/(2*b);
+            } else {
+                let det = b*b-a*c;
+                if !(det >= 0) { return 0u; }
+                f32 root = __builtin_sqrtf(det);
+                let q = b > 0 ? -b-root : -b+root;
+                let t0 = q/a;
+                let t1 = q == 0 ? t0 : c/q;
+                t = t0 > t1 ? t0 : t1;
+                if self.fr+t*dr < 0 { t = t0 > t1 ? t1 : t0; }
+            }
+            if !(self.fr+t*dr >= 0) { return 0u; }
+        }
+        if t != t { return 0u; }
+        if self.spread != 0 {
+            // At 2^24 a float no longer distinguishes consecutive integers.
+            if __builtin_fabsf(t) >= 16777216 { t = 0; }
+            i32 cell = t as <i32>;
+            if t < (cell as <f32>) { cell--; }
+            t -= cell as <f32>;
+            if self.spread == 1 && (cell & 1) != 0 { t = 1-t; }
+        }
+        let last = self.stops.len-1;
+        if t < self.stops[0].offset { return roman_premultiply(self.stops[0].color); }
+        if t >= self.stops[last].offset { return roman_premultiply(self.stops[last].color); }
+        usize lo = 0;
+        usize hi = last;
+        while hi-lo > 1 {
+            let mid = (lo+hi)/2;
+            if t < self.stops[mid].offset { hi=mid; } else { lo=mid; }
+        }
+        let s = (t-self.stops[lo].offset)/(self.stops[hi].offset-self.stops[lo].offset);
+        return roman_interpolate(self.stops[lo].color,self.stops[hi].color,s);
+    }
+}
+
+priv fn roman_interpolate(u32 a, u32 b, f32 s) -> u32 {
+    f32 half = 0.5;
+    let alpha = ((a>>24) as <f32>)*(1-s)+((b>>24) as <f32>)*s;
+    u32 result = ((alpha+half) as <u32>) << 24;
+    for (u32 k = 0u; k < 24u; k += 8u) {
+        let x0 = ((a>>k)&255u) as <f32>;
+        let x1 = ((b>>k)&255u) as <f32>;
+        result |= ((((x0+(x1-x0)*s)*alpha/255)+half) as <u32>) << k;
+    }
+    return result;
+}
+
+// A horizontal gradient is invariant along Y, even on a clipped tile.
+pub fn roman_sample_strip(RomanInk ink, u32* row, i32 x, i32 y, i32 count) {
+    f32 half = 0.5;
+    if !ink.radial && ink.spread == 0 && ink.stops.len == 2 &&
+       ink.stops[0].offset == 0 && ink.stops[1].offset == 1 {
+        let a = ink.stops[0].color;
+        let b = ink.stops[1].color;
+        let v = ink.c*((y as <f32>)+half);
+        for (i32 i = 0; i < count; i++) {
+            let t = ink.a*(((x+i) as <f32>)+half)+v+ink.e;
+            row[i] = roman_interpolate(a,b,t > 0 ? (t < 1 ? t : 1) : 0);
+        }
+        return;
+    }
+    for (i32 i = 0; i < count; i++) {
+        row[i] = ink.sample(((x+i) as <f32>)+half,(y as <f32>)+half);
+    }
+}

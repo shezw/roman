@@ -1,0 +1,92 @@
+pub const u32 ROMAN_COLOR_DODGE = 18u;
+pub const u32 ROMAN_COLOR_BURN = 19u;
+pub const u32 ROMAN_HARD_LIGHT = 20u;
+pub const u32 ROMAN_SOFT_LIGHT = 21u;
+pub const u32 ROMAN_DIFFERENCE = 22u;
+pub const u32 ROMAN_EXCLUSION = 23u;
+pub const u32 ROMAN_HUE = 24u;
+pub const u32 ROMAN_SATURATION = 25u;
+pub const u32 ROMAN_COLOR = 26u;
+pub const u32 ROMAN_LUMINOSITY = 27u;
+
+// Only the overlap is blended in straight RGB. Values outside the overlap
+// remain associated so transparent inputs require no division.
+priv fn channel(f32 s, f32 d, u32 op) -> f32 {
+    if op == ROMAN_COLOR_DODGE {
+        if d == 0 { return 0; }
+        if 1-s <= d { return 1; }
+        return d/(1-s);
+    }
+    if op == ROMAN_COLOR_BURN {
+        if d == 1 { return 1; }
+        if 1-d >= s { return 0; }
+        return 1-(1-d)/s;
+    }
+    if op == ROMAN_HARD_LIGHT { return s <= 0.5 ? 2*s*d : 1-2*(1-s)*(1-d); }
+    if op == ROMAN_SOFT_LIGHT {
+        if s <= 0.5 { return d-(1-2*s)*d*(1-d); }
+        f32 curve = d <= 0.25 ? ((16*d-12)*d+4)*d : __builtin_sqrtf(d);
+        return d+(2*s-1)*(curve-d);
+    }
+    if op == ROMAN_DIFFERENCE { return __builtin_fabsf(d-s); }
+    return d+s-2*d*s;
+}
+
+priv fn lum(f32* c) -> f32 { return (30*c[0]+59*c[1]+11*c[2])/100; }
+priv fn lowest(f32* c) -> f32 {
+    let m = c[0] < c[1] ? c[0] : c[1];
+    return m < c[2] ? m : c[2];
+}
+priv fn highest(f32* c) -> f32 {
+    let m = c[0] > c[1] ? c[0] : c[1];
+    return m > c[2] ? m : c[2];
+}
+priv fn set_sat(f32* c, f32 sat) {
+    let lo = lowest(c);
+    let span = highest(c)-lo;
+    for (i32 k=0;k<3;k++) { c[k] = span > 0 ? (c[k]-lo)*sat/span : 0; }
+}
+priv fn set_lum(f32* c, f32 l) {
+    let bias = l-lum(c);
+    let lo = lowest(c)+bias;
+    let hi = highest(c)+bias;
+    f32 scale = 1;
+    if lo < 0 { scale = l/(l-lo); }
+    else if hi > 1 { scale = (1-l)/(hi-l); }
+    for (i32 k=0;k<3;k++) { c[k] = l+(c[k]+bias-l)*scale; }
+}
+
+pub fn roman_advanced(u32 s, u32 d, u32 op) -> u32 {
+    if op > ROMAN_LUMINOSITY || s >> 24 == 0u { return d; }
+    if d >> 24 == 0u { return s; }
+    let sa = (s>>24) as <f32>;
+    let da = (d>>24) as <f32>;
+    f32[3] src;
+    f32[3] dst;
+    for (u32 k=0u;k<3u;k++) {
+        let shift = 16u-k*8u;
+        src[k] = (((s>>shift)&255u) as <f32>)/sa;
+        dst[k] = (((d>>shift)&255u) as <f32>)/da;
+    }
+    f32* mix = &src[0];
+    if op < ROMAN_HUE {
+        for (i32 k=0;k<3;k++) { mix[k] = channel(src[k],dst[k],op); }
+    } else {
+        let l = op == ROMAN_LUMINOSITY ? lum(&src[0]) : lum(&dst[0]);
+        if op == ROMAN_SATURATION || op == ROMAN_LUMINOSITY { mix = &dst[0]; }
+        if op == ROMAN_HUE { set_sat(mix,highest(&dst[0])-lowest(&dst[0])); }
+        if op == ROMAN_SATURATION { set_sat(mix,highest(&src[0])-lowest(&src[0])); }
+        set_lum(mix,l);
+    }
+    let cap = (sa+da-sa*da/255+0.5) as <u32>;
+    u32 result = cap<<24;
+    for (u32 k=0u;k<3u;k++) {
+        let shift = 16u-k*8u;
+        let a = ((s>>shift)&255u) as <f32>;
+        let b = ((d>>shift)&255u) as <f32>;
+        let v = (a*(255-da)+b*(255-sa)+mix[k]*sa*da)/255;
+        u32 value = v > 0 ? (v+0.5) as <u32> : 0u;
+        result |= (value > cap ? cap : value)<<shift;
+    }
+    return result;
+}

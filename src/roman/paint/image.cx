@@ -1,0 +1,98 @@
+// Borrowed native premultiplied ARGB32 image. Source may have row padding.
+import roman.composite.argb;
+
+struct RomanPhase {
+    i32 a;
+    i32 b;
+    u32 weight;
+
+    fn set(f32 at, i32 limit, bool nearest) {
+        f32 half = 0.5;
+        f32 t = nearest ? at : at - half;
+        if t <= 0 { t = 0; }
+        if t >= (limit - 1) as <f32> { t = (limit - 1) as <f32>; }
+        self.a = t as <i32>;
+        self.weight = nearest ? 0u : ((t - (self.a as <f32>)) * 128) as <u32>;
+        self.b = self.weight == 0u ? self.a : self.a + 1;
+    }
+}
+
+pub struct RomanImage {
+    priv u32[] pixels;
+    priv usize stride;
+    priv i32 width;
+    priv i32 height;
+
+    fn attach(u32[] pixels, i32 width, i32 height, i32 stride_pixels) -> bool {
+        self.width = 0;
+        if pixels.ptr == null || width <= 0 || height <= 0 || stride_pixels < width ||
+           width > 1048576 || height > 1048576 { return false; }
+        let needed = ((height-1) as <u64>) * (stride_pixels as <u64>) + (width as <u64>);
+        if needed > (pixels.len as <u64>) { return false; }
+        self.pixels = pixels;
+        self.stride = stride_pixels as <usize>;
+        self.width = width;
+        self.height = height;
+        return true;
+    }
+
+    const fn valid() -> bool { return self.width > 0; }
+
+    fn sample(f32 x, f32 y, bool nearest) -> u32 {
+        if !self.valid() { return 0u; }
+        RomanPhase u;
+        RomanPhase v;
+        u.set(x,self.width,nearest);
+        v.set(y,self.height,nearest);
+        let a = (v.a as <usize>)*self.stride;
+        let b = (v.b as <usize>)*self.stride;
+        let l = u.a as <usize>;
+        let r = u.b as <usize>;
+        return roman_bilinear(self.pixels[a+l],self.pixels[a+r],self.pixels[b+l],self.pixels[b+r],u.weight,v.weight);
+    }
+
+    // Sampling uses absolute device coordinates. Clipping cannot reset the phase.
+    fn row(u32* dst, i32 y, i32 left, i32 right, i32 coverage_y, f32 x, f32 top,
+           f32 w, f32 h, bool nearest, u32 opacity) {
+        let sx = (self.width as <f32>) / (w as <f32>);
+        let sy = (self.height as <f32>) / (h as <f32>);
+        f32 half = 0.5;
+        RomanPhase v;
+        v.set(((y as <f32>) + half - (top as <f32>))*sy, self.height, nearest);
+        u32* a = &self.pixels[(v.a as <usize>) * self.stride];
+        u32* b = &self.pixels[(v.b as <usize>) * self.stride];
+        let start = left >> 4;
+        let end = (right+15) >> 4;
+        if sx == 1 && sy == 1 && coverage_y == 16 && (left & 15) == 0 && (right & 15) == 0 &&
+           (x as <i32>) as <f32> == x && (top as <i32>) as <f32> == top {
+            roman_over_row(&dst[start], &a[start-(x as <i32>)], end-start, opacity);
+            return;
+        }
+        // At 1:1 width, a fractional baseline only mixes two source rows.
+        if sx == 1 && coverage_y == 16 && (left & 15) == 0 && (right & 15) == 0 &&
+           (x as <i32>) as <f32> == x && opacity == 255u {
+            let ox = x as <i32>;
+            for (i32 i = start; i < end; i++) {
+                let p = a[i-ox];
+                let q = b[i-ox];
+                if (p | q) != 0u {
+                    let color = roman_bilinear(p,p,q,q,0u,v.weight);
+                    roman_span(dst,i,i+1,color,256);
+                }
+            }
+            return;
+        }
+        RomanPhase u;
+        for (i32 i = start; i < end; i++) {
+            u.set(((i as <f32>) + half - (x as <f32>))*sx, self.width, nearest);
+            u32 p = a[u.a];
+            if u.weight != 0u || v.weight != 0u {
+                p = roman_bilinear(p,a[u.b],b[u.a],b[u.b],u.weight,v.weight);
+            }
+            if opacity < 255u { p = roman_scale(p,opacity); }
+            let l = i*16 > left ? i*16 : left;
+            let r = i*16+16 < right ? i*16+16 : right;
+            roman_span(dst,i,i+1,p,(r-l)*coverage_y);
+        }
+    }
+}

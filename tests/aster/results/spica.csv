@@ -1,0 +1,6 @@
+scene,pixels,different_pixels,mean_abs_channel_delta,max_delta,pixels_delta_above_16
+initial,614400,5393,0.0135,53,69
+tabs,614400,5676,0.01707,154,125
+restore,614400,5623,0.01558,53,96
+menu,614400,52782,0.03734,53,124
+dismiss,614400,5623,0.01558,53,96

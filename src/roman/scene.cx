@@ -1,0 +1,86 @@
+// Optional retained box layer. Caller owns target, ordered items and dirty map.
+// Aster uses its own tree and shares the tile iterator, not this item format.
+import roman.canvas;
+import roman.scene.tiles;
+
+pub struct RomanItem {
+    RomanBox box;
+    u32 argb;
+}
+
+pub struct RomanScene {
+    priv Roman target;
+    priv RomanItem[] items;
+    priv u8[] dirty;
+    priv i32 width;
+    priv i32 height;
+    priv usize cols;
+    priv u32 background;
+
+    fn attach(u32[] pixels, i32 width, i32 height, i32 stride, RomanItem[] items, u8[] dirty, u32 background) -> bool {
+        self.width = 0;
+        if background >> 24 != 255u || !self.target.attach(pixels,width,height,stride) { return false; }
+        self.cols = ((width+127)/128) as <usize>;
+        let count = self.cols*(((height+63)/64) as <usize>);
+        if dirty.len < count { return false; }
+        self.width = width;
+        self.height = height;
+        self.items = items;
+        self.dirty = dirty;
+        self.background = background;
+        for (usize i=0;i<count;i++) { self.dirty[i] = 1; }
+        return true;
+    }
+
+    priv fn invalidate(RomanBox box) {
+        RomanBounds b;
+        b.set(box.x,box.y,box.width,box.height);
+        let bottom = roman_min(self.height*16,b.bottom);
+        let right = roman_min(self.width*16,b.right);
+        for (i32 y=roman_max(0,b.top)/1024;y*1024<bottom;y++) {
+            for (i32 x=roman_max(0,b.left)/2048;x*2048<right;x++) {
+                self.dirty[(y as <usize>)*self.cols+(x as <usize>)] = 1;
+            }
+        }
+    }
+
+    fn put(usize index, RomanBox box, u32 argb) -> bool {
+        if self.width == 0 || index >= self.items.len { return false; }
+        if self.items[index].argb >> 24 != 0u { self.invalidate(self.items[index].box); }
+        let dest = &self.items[index].box;
+        *dest = box;
+        self.items[index].argb = argb;
+        if argb >> 24 != 0u { self.invalidate(box); }
+        return true;
+    }
+
+    fn render() -> usize {
+        if self.width == 0 { return 0; }
+        usize count = 0;
+        usize index = 0;
+        i32 x = 0;
+        i32 y = 0;
+        while y < self.height {
+            let w = roman_tile_size(self.width-x,128);
+            let h = roman_tile_size(self.height-y,64);
+            if self.dirty[index] != 0 {
+                Roman part;
+                part.clip_from(self.target,x as <f32>,y as <f32>,w as <f32>,h as <f32>);
+                part.paint(self.background);
+                for (usize i=0;i<self.items.len;i++) {
+                    let c = self.items[i].argb;
+                    if c >> 24 == 0u { continue; }
+                    let b = self.items[i].box;
+                    if b.x >= (x+w) as <f32> || b.y >= (y+h) as <f32> ||
+                       b.x+b.width <= x as <f32> || b.y+b.height <= y as <f32> { continue; }
+                    part.fill(b,c);
+                }
+                self.dirty[index] = 0;
+                count++;
+            }
+            index++;
+            if !roman_tile_next(&x,&y,w,h,0,self.width,self.height) { break; }
+        }
+        return count;
+    }
+}

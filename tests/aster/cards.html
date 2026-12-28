@@ -1,0 +1,18 @@
+<!doctype html><meta charset="utf-8"><style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{width:800px;height:480px;background:#121417;color:#f4f6f8;font-family:Test}
+#app{display:flex;flex-wrap:wrap;width:800px;padding:8px;gap:6px}
+.card{display:flex;flex-direction:column;width:190px;padding:8px;background:#1e232a;border-radius:8px}
+.card.active{background:#2d3b4e}
+.row{display:flex;justify-content:space-between;align-items:center;height:20px}
+.title{font-size:13px;color:#fff}
+.badge{font-size:11px;padding:2px 6px;border-radius:4px;background:#3a4759}
+.badge.ready{background:#28a745}
+.meta{font-size:11px;color:#9aa7b8;margin-top:4px}
+.bar{height:4px;background:#3a86ff;border-radius:2px;margin-top:4px}
+</style><body><div id="app"></div>
+<script>
+let html='';
+for(let i=0;i<256;i++)html+='<div class="card'+(i%9?'':' active')+'"><div class="row"><span class="title">Item '+i+'</span><span class="badge'+(i%3?'':' ready')+'">'+(i%3?'idle':'ready')+'</span></div><div class="meta">92.0 C</div><div class="bar" style="width:'+(25+i*19%75)+'%"></div></div>';
+document.getElementById('app').innerHTML=html;
+</script>

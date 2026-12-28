@@ -1,0 +1,8 @@
+metric,cairo_bytes,roman_pixman_bytes,roman_bytes
+Spica,8314488,7848472,7467736
+Spica_strip_S_x,7763768,7375528,7024072
+Spica_text,5694892,5353048,5033876
+renderer_text,310988,23480,56076
+backend_text,64996,17932,23504
+pixel_adapters_text,9280,8900,2324
+pixman_text,348084,346344,0

@@ -1,0 +1,152 @@
+// Porter–Duff factors and separable blends on associated ARGB32.
+import roman.composite.argb;
+import roman.composite.modes;
+
+pub const u32 ROMAN_CLEAR = 0u;
+pub const u32 ROMAN_SRC = 1u;
+pub const u32 ROMAN_DST = 2u;
+pub const u32 ROMAN_OVER = 3u;
+pub const u32 ROMAN_DST_OVER = 4u;
+pub const u32 ROMAN_IN = 5u;
+pub const u32 ROMAN_DST_IN = 6u;
+pub const u32 ROMAN_OUT = 7u;
+pub const u32 ROMAN_DST_OUT = 8u;
+pub const u32 ROMAN_ATOP = 9u;
+pub const u32 ROMAN_DST_ATOP = 10u;
+pub const u32 ROMAN_XOR = 11u;
+pub const u32 ROMAN_ADD = 12u;
+pub const u32 ROMAN_MULTIPLY = 13u;
+pub const u32 ROMAN_SCREEN = 14u;
+pub const u32 ROMAN_OVERLAY = 15u;
+pub const u32 ROMAN_DARKEN = 16u;
+pub const u32 ROMAN_LIGHTEN = 17u;
+
+// Round a weighted sum once. For ATOP, XOR and clip interpolation each
+// associated channel sum is bounded by 255*255, including the alpha lane.
+priv fn roman_mix_pair(u32 a, u32 wa, u32 b, u32 wb) -> u32 {
+    let mask = 0x00ff00ffu;
+    let v = (a & mask)*wa + (b & mask)*wb + 0x00800080u;
+    return ((v + ((v >> 8) & mask)) >> 8) & mask;
+}
+
+priv fn roman_mix(u32 a, u32 wa, u32 b, u32 wb) -> u32 {
+    return roman_mix_pair(a,wa,b,wb) | (roman_mix_pair(a >> 8,wa,b >> 8,wb) << 8);
+}
+
+pub fn roman_compose(u32 s, u32 d, u32 op) -> u32 {
+    let sa = s >> 24;
+    let da = d >> 24;
+    if op == ROMAN_OVER { return s + roman_scale(d, 255u - sa); }
+    if op == ROMAN_CLEAR { return 0u; }
+    if op == ROMAN_SRC { return s; }
+    if op == ROMAN_DST { return d; }
+    if op == ROMAN_DST_OVER { return d + roman_scale(s, 255u - da); }
+    if op == ROMAN_IN { return roman_scale(s, da); }
+    if op == ROMAN_DST_IN { return roman_scale(d, sa); }
+    if op == ROMAN_OUT { return roman_scale(s, 255u - da); }
+    if op == ROMAN_DST_OUT { return roman_scale(d, 255u - sa); }
+    if op == ROMAN_ATOP { return roman_mix(s,da,d,255u - sa); }
+    if op == ROMAN_DST_ATOP { return roman_mix(s,255u - da,d,sa); }
+    if op == ROMAN_XOR { return roman_mix(s,255u - da,d,255u - sa); }
+    if op > ROMAN_LIGHTEN { return roman_advanced(s,d,op); }
+    u32 result = 0u;
+    for (u32 k = 0u; k < 32u; k += 8u) {
+        let a = (s >> k) & 255u;
+        let b = (d >> k) & 255u;
+        u32 v = a + b;
+        if op == ROMAN_SCREEN { v -= (a*b + 127u)/255u; }
+        else if op != ROMAN_ADD {
+            // Blend in the overlap only. These are alpha-weighted products,
+            // so transparent inputs never require division by alpha.
+            u32 overlap = a*b;
+            if op == ROMAN_OVERLAY {
+                overlap = 2u*b <= da ? 2u*a*b : sa*da-2u*(sa-a)*(da-b);
+            } else if op == ROMAN_DARKEN {
+                overlap = a*da < b*sa ? a*da : b*sa;
+            } else if op == ROMAN_LIGHTEN {
+                overlap = a*da > b*sa ? a*da : b*sa;
+            }
+            v = (a*(255u-da) + b*(255u-sa) + overlap + 127u)/255u;
+        }
+        result |= (v > 255u ? 255u : v) << k;
+    }
+    return result;
+}
+
+// Group opacity and optional alpha mask are applied once to the isolated
+// layer before blending. This is distinct from clipping a COPY operation.
+pub fn roman_layer_row(u32* dst, u32* src, u32*? mask, i32 count, u32 opacity, u32 op) {
+    if op == ROMAN_OVER && mask == null {
+        roman_over_row(dst,src,count,opacity);
+        return;
+    }
+    for (i32 x = 0; x < count; x++) {
+        let a = mask == null ? opacity : ((mask[x] >> 24)*opacity+127u)/255u;
+        if a != 0u { dst[x] = roman_compose(roman_scale(src[x],a),dst[x],op); }
+    }
+}
+
+priv fn roman_overlap(f32 start, f32 end, f32 at) -> f32 {
+    let lo = start > at ? start : at;
+    let hi = end < at + 1 ? end : at + 1;
+    return hi > lo ? hi - lo : 0;
+}
+
+// A clip interpolates the completed operation, even for SRC and IN. An
+// explicit mask replaces the rectangular clip. Opaque targets flatten on black.
+pub fn roman_composite_row(u32* dst, u32* src, u32*? mask, i32 count, u32 op,
+                           f32 left, f32 right, f32 top, f32 bottom, bool opaque) {
+    let full = mask == null && left <= 0 && right >= count as <f32> && top <= 0 && bottom >= 1;
+    if full && op == ROMAN_OVER && !opaque {
+        roman_over_row(dst,src,count,255u);
+        return;
+    }
+    let height = roman_overlap(top,bottom,0);
+    for (i32 i = 0; i < count; i++) {
+        u32 m = 255u;
+        if mask != null { m = mask[i] >> 24; }
+        else if !full {
+            let area = height * roman_overlap(left,right,i as <f32>);
+            m = (area * 255 + 0.5) as <u32>;
+        }
+        u32 d = dst[i];
+        if m > 0u {
+            let out = roman_compose(src[i],d,op);
+            d = m == 255u ? out : roman_mix(out,m,d,255u-m);
+        }
+        dst[i] = opaque ? d | 0xff000000u : d;
+    }
+}
+
+// A8 glyph coverage can target either a color surface or another mask.
+pub fn roman_ink_row(u32*? dst, u8*? alpha, u8* mask, i32 count, u32 argb) {
+    let ink = roman_premultiply(argb);
+    for (i32 i = 0; i < count; i++) {
+        let s = roman_scale(ink, mask[i] as <u32>);
+        let inverse = 255u - (s >> 24);
+        if dst != null { dst[i] = s + roman_scale(dst[i],inverse); }
+        else if alpha != null { alpha[i] = ((s >> 24) + roman_scale(alpha[i] as <u32>,inverse)) as <u8>; }
+    }
+}
+
+// Forward traversal permits compacting a buffer in place.
+pub fn roman_extract_alpha(u32* src, u8* dst, usize count) {
+    for (usize i = 0; i < count; i++) { dst[i] = (src[i] >> 24) as <u8>; }
+}
+
+// fx/fy are 7-bit phases. A nonzero phase needs one extra column/row.
+pub fn roman_tint_row(u32* dst, i32 count, u8* mask, usize stride, u32 fx, u32 fy,
+                      bool inverse, bool behind, u32 argb) {
+    let ink = roman_premultiply(argb);
+    for (i32 i = 0; i < count; i++) {
+        let x = i as <usize>;
+        u32 m = mask[x] as <u32>;
+        if fx != 0u || fy != 0u {
+            let b = fx == 0u ? x : x+1;
+            let y = fy == 0u ? 0 as <usize> : stride;
+            m = roman_bilinear(m,mask[b] as <u32>,mask[y+x] as <u32>,mask[y+b] as <u32>,fx,fy);
+        }
+        let s = roman_scale(ink,inverse ? 255u-m : m);
+        dst[i] = behind ? dst[i] + roman_scale(s,255u-(dst[i] >> 24)) : s;
+    }
+}
