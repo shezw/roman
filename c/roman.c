@@ -19,7 +19,7 @@ void roman_composite_row(uint32_t *dst,uint32_t *src,uint32_t *mask,int32_t coun
 {
     if(!mask && !opaque && left<=0 && right>=count && top<=0 && bottom>=1 && count>=8){
         if(op==ROMAN_SRC){__builtin_memmove(dst,src,(size_t)count*4);return;}
-        int x=blend8(dst,src,count,op,255);
+        int x=blend8(dst,src,NULL,count,op,255);
         dst+=x;src+=x;count-=x;left-=x;right-=x;
         if(!count)return;
     }
@@ -29,8 +29,9 @@ void roman_composite_row(uint32_t *dst,uint32_t *src,uint32_t *mask,int32_t coun
 void roman_layer_row(uint32_t *dst,uint32_t *src,uint32_t *mask,int32_t count,uint32_t opacity,uint32_t op)
 {
     if(!opacity)return;
-    if(!mask && count>=8){
-        int x=blend8(dst,src,count,op,opacity);
+    if(count>=8 && (!mask || op==ROMAN_OVER)){
+        int x=blend8(dst,src,mask,count,op,opacity);
+        if(mask)mask+=x;
         dst+=x;src+=x;count-=x;
         if(!count)return;
     }

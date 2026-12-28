@@ -15,16 +15,20 @@ static uint32_t next_word(void)
 static void rows(void)
 {
     enum { N=53 };
-    uint32_t src[N],a[N],b[N];
+    uint32_t src[N],mask[N],a[N],b[N];
     for(int n=1;n<N-1;n++)for(unsigned op=0;op<=ROMAN_LUMINOSITY;op++){
         for(unsigned j=0;j<16;j++){
             unsigned opacity=j<2?255*j:next_word()>>24;
             for(int i=0;i<N;i++){
                 src[i]=roman_premultiply(next_word());
+                mask[i]=next_word();
                 a[i]=b[i]=roman_premultiply(next_word());
             }
             roman_layer_row(a+1,src+1,NULL,n,opacity,op);
             roman_scalar_layer_row(b+1,src+1,NULL,n,opacity,op);
+            assert(!memcmp(a,b,sizeof a));
+            roman_layer_row(a+1,src+1,mask+1,n,opacity,op);
+            roman_scalar_layer_row(b+1,src+1,mask+1,n,opacity,op);
             assert(!memcmp(a,b,sizeof a));
             roman_composite_row(a+1,src+1,NULL,n,op,0,n,0,1,false);
             roman_scalar_composite_row(b+1,src+1,NULL,n,op,0,n,0,1,false);

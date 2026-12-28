@@ -158,10 +158,19 @@ pub struct RomanArcs {
         self.bottom = roman_max(self.bl.ry, self.br.ry);
     }
 
+    fn mirror_x() -> bool {
+        return self.tl.rx == self.tr.rx && self.tl.ry == self.tr.ry &&
+               self.bl.rx == self.br.rx && self.bl.ry == self.br.ry;
+    }
+
+    fn mirror_y() -> bool {
+        return self.tl.rx == self.bl.rx && self.tl.ry == self.bl.ry &&
+               self.tr.rx == self.br.rx && self.tr.ry == self.br.ry;
+    }
+
     fn draw(u32[] pixels, usize stride, RomanBounds area, RomanBounds b, u32 src) {
         RomanBand band;
-        let mirror = self.tl.rx == self.tr.rx && self.tl.ry == self.tr.ry &&
-                     self.bl.rx == self.br.rx && self.bl.ry == self.br.ry;
+        let mirror = self.mirror_x();
         for (i32 y = area.top >> 4; y * 16 < area.bottom; y++) {
             u32* row = &pixels[(y as <usize>) * stride];
             let first = roman_max(y * 16, area.top);
@@ -201,24 +210,56 @@ pub fn roman_border(u32[] pixels, usize stride, RomanBounds clip, RomanBox outer
     RomanBand p;
     RomanBand q;
     let src = roman_premultiply(argb);
-    for (i32 y = area.top >> 4; y * 16 < area.bottom; y++) {
+    // Mirror coverage only when both contours and the visible area share
+    // a pixel-aligned axis. Each destination still blends against its own RGB.
+    let sx = a.left+a.right;
+    let sy = a.top+a.bottom;
+    let mirror = out_arcs.mirror_x() && in_arcs.mirror_x();
+    let fold_x = mirror && (sx&31)==0 && sx==b.left+b.right && sx==area.left+area.right;
+    let fold_y = (sy&31)==0 && sy==b.top+b.bottom && sy==area.top+area.bottom &&
+                 out_arcs.mirror_y() && in_arcs.mirror_y();
+    let end_y = fold_y ? sy/2 : area.bottom;
+    let end_x = fold_x ? sx/2 : area.right;
+    for (i32 y = area.top >> 4; y * 16 < end_y; y++) {
         u32* row = &pixels[(y as <usize>) * stride];
+        let other_y = fold_y ? (sy>>4)-1-y : y;
+        u32* other = &pixels[(other_y as <usize>)*stride];
         let first = roman_max(area.top,y*16);
         let last = roman_min(area.bottom,y*16+16);
         let count = last-first;
+        // Straight sides are two disjoint spans unless both edges meet in
+        // one pixel, in which case the general even-odd reduction is needed.
+        if first >= a.top+out_arcs.top && last <= a.bottom-out_arcs.bottom &&
+           first >= b.top+in_arcs.top && last <= b.bottom-in_arcs.bottom &&
+           (b.left>>4) != (b.right>>4) {
+            let l = roman_min(area.right,b.left);
+            let r = roman_max(area.left,b.right);
+            if area.left < l {
+                roman_band(row,area.left,l,count,src);
+                if fold_y { roman_band(other,area.left,l,count,src); }
+            }
+            if r < area.right {
+                roman_band(row,r,area.right,count,src);
+                if fold_y { roman_band(other,r,area.right,count,src); }
+            }
+            continue;
+        }
         i32 hole_l = area.left;
         i32 hole_r = area.right;
         for (i32 i = 0; i < count; i++) {
             let sy = first+i;
             let up = sy-a.top;
             let down = a.bottom-1-sy;
-            p.left[i] = roman_max(area.left,a.left+(up < out_arcs.tl.ry ? out_arcs.tl.inset(up) : out_arcs.bl.inset(down)));
-            p.right[i] = roman_min(area.right,a.right-(up < out_arcs.tr.ry ? out_arcs.tr.inset(up) : out_arcs.br.inset(down)));
+            let lo = up < out_arcs.tl.ry ? out_arcs.tl.inset(up) : out_arcs.bl.inset(down);
+            let hi = mirror ? lo : (up < out_arcs.tr.ry ? out_arcs.tr.inset(up) : out_arcs.br.inset(down));
+            p.left[i] = roman_max(area.left,a.left+lo);
+            p.right[i] = roman_min(area.right,a.right-hi);
             if sy >= b.top && sy < b.bottom {
                 let v = sy-b.top;
                 let w = b.bottom-1-sy;
                 q.left[i] = b.left+(v < in_arcs.tl.ry ? in_arcs.tl.inset(v) : in_arcs.bl.inset(w));
-                q.right[i] = b.right-(v < in_arcs.tr.ry ? in_arcs.tr.inset(v) : in_arcs.br.inset(w));
+                q.right[i] = mirror ? b.right-(q.left[i]-b.left) :
+                             b.right-(v < in_arcs.tr.ry ? in_arcs.tr.inset(v) : in_arcs.br.inset(w));
             } else {
                 q.left[i] = 0;
                 q.right[i] = 0;
@@ -228,10 +269,11 @@ pub fn roman_border(u32[] pixels, usize stride, RomanBounds clip, RomanBox outer
         }
         if last <= b.top || first >= b.bottom {
             p.blend(row,count,src);
+            if fold_y { p.blend(other,count,src); }
             continue;
         }
         i32 x = area.left >> 4;
-        while x*16 < area.right {
+        while x*16 < end_x {
             if x*16 >= hole_l && x < (hole_r >> 4) {
                 x = hole_r >> 4;
                 continue;
@@ -247,6 +289,12 @@ pub fn roman_border(u32[] pixels, usize stride, RomanBounds clip, RomanBox outer
                 samples += roman_max(0,r-l) + roman_max(0,v-u) - 2*roman_max(0,roman_min(r,v)-roman_max(l,u));
             }
             roman_span(row,x,x+1,src,samples);
+            if fold_y { roman_span(other,x,x+1,src,samples); }
+            if fold_x {
+                let ox = (sx>>4)-1-x;
+                roman_span(row,ox,ox+1,src,samples);
+                if fold_y { roman_span(other,ox,ox+1,src,samples); }
+            }
             x++;
         }
     }

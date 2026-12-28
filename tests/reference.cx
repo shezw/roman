@@ -104,3 +104,62 @@ test "512 deterministic subpixel scenes versus exhaustive 16 x 16 sampling" {
         }
     }
 }
+
+// The target and clip are in sixteenths. Test both contours independently
+// at each sample, so the oracle never relies on mirroring or span splitting.
+priv fn in_box(RomanBox box, i32 x, i32 y) -> bool {
+    let l = x-((box.x*16) as <i32>);
+    let t = y-((box.y*16) as <i32>);
+    let r = ((box.width*16) as <i32>)-1-l;
+    let b = ((box.height*16) as <i32>)-1-t;
+    if l<0 || r<0 || t<0 || b<0 { return false; }
+    return inside_corner(2*l+1,2*t+1,(box.top_left.x*32) as <i32>,(box.top_left.y*32) as <i32>) &&
+           inside_corner(2*r+1,2*t+1,(box.top_right.x*32) as <i32>,(box.top_right.y*32) as <i32>) &&
+           inside_corner(2*r+1,2*b+1,(box.bottom_right.x*32) as <i32>,(box.bottom_right.y*32) as <i32>) &&
+           inside_corner(2*l+1,2*b+1,(box.bottom_left.x*32) as <i32>,(box.bottom_left.y*32) as <i32>);
+}
+
+test "256 clipped borders, symmetric or asymmetric, over nonuniform translucent pixels" {
+    Cases rng;
+    rng.seed=73023u;
+    Roman frame;
+    Roman clip;
+    RomanBox outer;
+    RomanBox inner;
+    u32[14*8] pixels;
+    assert(frame.attach(pixels,12,8,14),"padded target");
+    for (i32 n=0;n<256;n++) {
+        let dx = rng.next(20)-8;
+        let dy = rng.next(15);
+        let w = 192-2*dx;
+        let h = 128-2*dy;
+        outer.set(px(dx),px(dy),px(w),px(h),px(rng.next(h/2+1)));
+        let ix = rng.next(w/2);
+        let iy = rng.next(h/2);
+        let iw = w-ix*2;
+        let ih = h-iy*2;
+        inner.set(px(dx+ix),px(dy+iy),px(iw),px(ih),px(rng.next((iw<ih?iw:ih)/2+1)));
+        if (n&1)!=0 { outer.top_left.set(px(rng.next(w/2+1)),px(rng.next(h/2+1))); }
+        if (n&2)!=0 { inner.bottom_right.set(px(rng.next(iw/2+1)),px(rng.next(ih/2+1))); }
+        let l = (n&4)!=0 ? rng.next(100) : 0;
+        let t = (n&8)!=0 ? rng.next(75) : 0;
+        let r = 192-((n&16)!=0 ? rng.next(90) : 0);
+        let b = 128-((n&32)!=0 ? rng.next(50) : 0);
+        let ink = rng.seed;
+        for (i32 j=0;j<112;j++) { pixels[j]=0x93792100u+(j as <u32>); }
+        clip.clip_from(frame,px(l),px(t),px(r-l),px(b-t));
+        clip.border(outer,inner,ink);
+        for (i32 j=0;j<112;j++) {
+            let x = (j%14)*16;
+            let y = (j/14)*16;
+            i32 samples = 0;
+            for (i32 v=y;v<y+16;v++) {
+                if v<t || v>=b { continue; }
+                for (i32 u=x;u<x+16;u++) {
+                    if u>=l && u<r && in_box(outer,u,v)!=in_box(inner,u,v) { samples++; }
+                }
+            }
+            assert(pixels[j]==reference_pixel(0x93792100u+(j as <u32>),ink,samples),"border or guard");
+        }
+    }
+}

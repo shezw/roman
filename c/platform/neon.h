@@ -11,7 +11,7 @@ static inline uint8x8_t scaled(uint8x8_t v,uint8x8_t a)
 {
     return div255(vmull_u8(v,a));
 }
-static int blend8(uint32_t *dst,const uint32_t *src,int n,uint32_t op,uint8_t opacity)
+static int blend8(uint32_t *dst,const uint32_t *src,const uint32_t *mask,int n,uint32_t op,uint8_t opacity)
 {
     if(op>ROMAN_LIGHTEN && op!=ROMAN_HARD_LIGHT && op!=ROMAN_DIFFERENCE && op!=ROMAN_EXCLUSION)return 0;
     const uint8x8_t one=vdup_n_u8(255),zero=vdup_n_u8(0);
@@ -19,7 +19,15 @@ static int blend8(uint32_t *dst,const uint32_t *src,int n,uint32_t op,uint8_t op
     for(;x<=n-8;x+=8){
         uint8x8x4_t s=vld4_u8((const uint8_t *)(src+x));
         uint8x8x4_t d=vld4_u8((const uint8_t *)(dst+x));
-        if(opacity!=255)for(int k=0;k<4;k++)s.val[k]=scaled(s.val[k],vdup_n_u8(opacity));
+        if(mask || opacity!=255){
+            // Group alpha rounds once with the coverage before scaling the source.
+            uint8x8_t a=vdup_n_u8(opacity);
+            if(mask){
+                uint8x8_t coverage=vld4_u8((const uint8_t *)(mask+x)).val[3];
+                a=opacity==255?coverage:scaled(coverage,a);
+            }
+            for(int k=0;k<4;k++)s.val[k]=scaled(s.val[k],a);
+        }
         uint8x8_t sa=s.val[3],da=d.val[3],fs=one,fd=zero;
         if(op==ROMAN_OVER){
             for(int k=0;k<4;k++)s.val[k]=vadd_u8(s.val[k],scaled(d.val[k],vmvn_u8(sa)));

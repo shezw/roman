@@ -8,9 +8,13 @@ for x in ['aster','roman','cairo','legacy','out']:
 p.add_argument('--rounds',type=int,default=9)
 p.add_argument('--cycles',type=int,default=40)
 p.add_argument('--skip-build',action='store_true')
+p.add_argument('--baseline',type=lambda x:Path(x).resolve(),
+               help='Roman benchmark executable from a previous run, requiring identical output')
 a=p.parse_args()
 if min(a.rounds,a.cycles)<1:p.error('rounds and cycles must be positive')
 a.out.mkdir(parents=True,exist_ok=True)
+if a.baseline and (not a.baseline.is_file() or a.baseline.parent==a.out):
+    p.error('use an existing baseline executable in a separate output directory')
 def flags(k):
     return shlex.split(' '.join(x.split(' = ')[1] for x in (k/'flags.make').read_text().splitlines() if x.startswith(('C_FLAGS = ','C_DEFINES = ','C_INCLUDES = '))))
 def build(tag,base):
@@ -35,6 +39,8 @@ tags=['cairo','legacy','scalar','roman']
 active=[tag for tag in tags if tag!='legacy' or a.legacy]
 for tag in active:
     if not a.skip_build:build(tag,getattr(a,tag,a.roman))
+if a.baseline:
+    active.append('baseline')
 rng=random.Random(123)
 times={}
 with (a.out/'samples.csv').open('w') as f:
@@ -46,7 +52,8 @@ with (a.out/'samples.csv').open('w') as f:
         for tag in order:
             out=a.out/(tag+'-frames')
             out.mkdir(exist_ok=True)
-            rows=sp.check_output([a.out/tag,out,str(a.cycles)],text=True).splitlines()
+            exe=a.baseline if tag=='baseline' else a.out/tag
+            rows=sp.check_output([exe,out,str(a.cycles)],text=True).splitlines()
             for name,time,peak,calls in csv.reader(rows):
                 trace.writerow([i,tag,name,time,peak,calls])
                 times.setdefault(name,{}).setdefault(tag,[]).append((float(time),int(peak),float(calls)))
@@ -62,8 +69,9 @@ def pixels(tag,name):
     return (a.out/(tag+'-frames')/(name+'.bin')).read_bytes()
 with (a.out/'summary.csv').open('w') as f:
     w=csv.writer(f,lineterminator='\n')
+    previous=['baseline_us','baseline_over_roman','baseline_extra_bytes'] if a.baseline else []
     w.writerow(['case',*[tag+'_us' for tag in tags],'cairo_over_roman','legacy_over_roman','scalar_over_roman',
-                'cairo_mae','cairo_max','legacy_mae','legacy_max',*[tag+'_extra_bytes' for tag in tags]])
+                'cairo_mae','cairo_max','legacy_mae','legacy_max',*[tag+'_extra_bytes' for tag in tags],*previous])
     for name,variants in times.items():
         med=[statistics.median(t[0] for t in variants[tag]) if tag in variants else None for tag in tags]
         row=[name,*med,*[round(t/med[-1],3) if t else None for t in med[:-1]]]
@@ -83,6 +91,13 @@ with (a.out/'summary.csv').open('w') as f:
             if tag=='cairo' and (worst>limit or mean>avg):
                 failures.append(f'{name}: error max {worst}, mean {mean:.5f}')
         row.extend([max(t[1] for t in variants[tag]) if tag in variants else None for tag in tags])
+        if a.baseline:
+            samples=variants.get('baseline',[])
+            if len(samples)!=a.rounds or ref!=pixels('baseline',name):
+                failures.append(f'{name}: output differs from baseline or missing samples')
+            else:
+                elapsed=statistics.median(v[0] for v in samples)
+                row.extend([elapsed,round(elapsed/med[-1],3),max(v[1] for v in samples)])
         w.writerow(row)
 
 if failures:raise SystemExit('\n'.join(failures))
