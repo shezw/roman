@@ -1,0 +1,13 @@
+2026-12-28, VaporKit Dew V84, ESP32-S3 (QFN56) rev0.2, 240 MHz, 8 MiB Octal PSRAM (80 MHz), 32 KiB I-cache
+Aster 6deb53d + masked() direct path (MCU_OPTIMIZE=ON), Roman 39cc07f + scalar opt, Cairo 1.18.6, Pixman 0.46.4, cxc2 0.2
+ESP-IDF 5.5.5, xtensa-esp32s3-elf-gcc 14.2.0 (app/Roman -O2, Cairo/Pixman -O3 + Xtensa row opts)
+Serial host: Intel Mac (192.168.100.191), port /dev/cu.usbmodem5CF91492021, MAC 44:bd:8d:6a:38:6c
+5 rounds, 3 cycles (300 for round_build_only), 3 warmups, esp_timer_get_time
+Flashed app slot 0x10000 via vaporKitDew/flash.py
+App image SHA-256:
+68e67d8153f7005f2e7e6a228b4a5688d46c2ad44504a65ccd120ca655cdba17  cairo (1077248 B)
+068f0ab77bbfebe9ff0bd0db9b8291aa39ec1e4ee612d53a69727b577db91da5  roman_opt (338736 B)
+Main task stack (CONFIG_ESP_MAIN_TASK_STACK_SIZE=65536):
+cairo: unused 28540 B (peak used 36996 B)
+roman: unused 43084 B (peak used 22452 B)
+Pixel validation: PASS 62 cases, 5 rounds, 2 builds (roman faster in 44/62 cases, 19/19 UI scenes).

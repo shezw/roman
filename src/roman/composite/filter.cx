@@ -1,33 +1,100 @@
 // Two separable passes, zero exterior. Caller supplies non-overlapping tight
 // A8/ARGB buffers. Independent channels keep the byte order irrelevant.
+// Exact Q32 reciprocal replaces per-sample division for radius <= 1024.
 priv fn roman_filter_axis(u8* dst, u8* src, usize rows, usize length, usize pitch,
                           usize step, usize channels, usize radius, u32*? weights) {
-    for (usize row = 0; row < rows; row++) {
-        for (usize c = 0; c < channels; c++) {
-            let base = row*pitch+c;
-            if weights == null {
-                // Constant time per output sample, even for a large radius.
-                let span = (2*radius+1) as <u32>;
-                u32 sum = radius as <u32>;
+    if channels == 4 {
+        if weights == null {
+            let inv = ((1 as <u64> << 32) + ((2*radius) as <u64>)) / ((2*radius+1) as <u64>);
+            for (usize row = 0; row < rows; row++) {
+                let base = row*pitch;
+                u32 s0 = radius as <u32>;
+                u32 s1 = s0;
+                u32 s2 = s0;
+                u32 s3 = s0;
                 for (usize i = 0; i < radius && i < length; i++) {
-                    sum += src[base+i*step] as <u32>;
+                    let p = base + i*step;
+                    s0 += src[p] as <u32>;
+                    s1 += src[p+1] as <u32>;
+                    s2 += src[p+2] as <u32>;
+                    s3 += src[p+3] as <u32>;
                 }
                 for (usize i = 0; i < length; i++) {
-                    if radius < length-i { sum += src[base+(i+radius)*step] as <u32>; }
-                    dst[base+i*step] = (sum/span) as <u8>;
-                    if i >= radius { sum -= src[base+(i-radius)*step] as <u32>; }
-                }
-            } else {
-                for (usize i = 0; i < length; i++) {
-                    let first = i > radius ? i-radius : 0 as <usize>;
-                    let end = radius < length-i ? i+radius+1 : length;
-                    u32 sum = 32768u;
-                    for (usize j = first; j < end; j++) {
-                        sum += (src[base+j*step] as <u32>) * weights[j+radius-i];
+                    if radius < length-i {
+                        let p = base + (i+radius)*step;
+                        s0 += src[p] as <u32>;
+                        s1 += src[p+1] as <u32>;
+                        s2 += src[p+2] as <u32>;
+                        s3 += src[p+3] as <u32>;
                     }
-                    dst[base+i*step] = (sum >> 16) as <u8>;
+                    let o = base + i*step;
+                    dst[o] = (((s0 as <u64>)*inv) >> 32) as <u8>;
+                    dst[o+1] = (((s1 as <u64>)*inv) >> 32) as <u8>;
+                    dst[o+2] = (((s2 as <u64>)*inv) >> 32) as <u8>;
+                    dst[o+3] = (((s3 as <u64>)*inv) >> 32) as <u8>;
+                    if i >= radius {
+                        let p = base + (i-radius)*step;
+                        s0 -= src[p] as <u32>;
+                        s1 -= src[p+1] as <u32>;
+                        s2 -= src[p+2] as <u32>;
+                        s3 -= src[p+3] as <u32>;
+                    }
                 }
             }
+            return;
+        }
+        for (usize row = 0; row < rows; row++) {
+            let base = row*pitch;
+            for (usize i = 0; i < length; i++) {
+                let first = i > radius ? i-radius : 0 as <usize>;
+                let end = radius < length-i ? i+radius+1 : length;
+                u32 s0 = 32768u;
+                u32 s1 = 32768u;
+                u32 s2 = 32768u;
+                u32 s3 = 32768u;
+                for (usize j = first; j < end; j++) {
+                    let w = weights[j+radius-i];
+                    let p = base + j*step;
+                    s0 += (src[p] as <u32>) * w;
+                    s1 += (src[p+1] as <u32>) * w;
+                    s2 += (src[p+2] as <u32>) * w;
+                    s3 += (src[p+3] as <u32>) * w;
+                }
+                let o = base + i*step;
+                dst[o] = (s0 >> 16) as <u8>;
+                dst[o+1] = (s1 >> 16) as <u8>;
+                dst[o+2] = (s2 >> 16) as <u8>;
+                dst[o+3] = (s3 >> 16) as <u8>;
+            }
+        }
+        return;
+    }
+    if weights == null {
+        let inv = ((1 as <u64> << 32) + ((2*radius) as <u64>)) / ((2*radius+1) as <u64>);
+        for (usize row = 0; row < rows; row++) {
+            let base = row*pitch;
+            u32 sum = radius as <u32>;
+            for (usize i = 0; i < radius && i < length; i++) {
+                sum += src[base+i*step] as <u32>;
+            }
+            for (usize i = 0; i < length; i++) {
+                if radius < length-i { sum += src[base+(i+radius)*step] as <u32>; }
+                dst[base+i*step] = (((sum as <u64>)*inv) >> 32) as <u8>;
+                if i >= radius { sum -= src[base+(i-radius)*step] as <u32>; }
+            }
+        }
+        return;
+    }
+    for (usize row = 0; row < rows; row++) {
+        let base = row*pitch;
+        for (usize i = 0; i < length; i++) {
+            let first = i > radius ? i-radius : 0 as <usize>;
+            let end = radius < length-i ? i+radius+1 : length;
+            u32 sum = 32768u;
+            for (usize j = first; j < end; j++) {
+                sum += (src[base+j*step] as <u32>) * weights[j+radius-i];
+            }
+            dst[base+i*step] = (sum >> 16) as <u8>;
         }
     }
 }

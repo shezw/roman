@@ -16,6 +16,8 @@
 
 Roman 是一套用 CX 编写的无堆 2D 图形管线。调用方提供画布和工作区，Roman 负责从路径、图像、字形遮罩到最终像素的绘制和合成。[Aster 单后端构建](tests/aster/README.md)已使用这套管线，运行时无需 Cairo 和 Pixman。[Spica 实测](tests/aster/README.md#spica)提供三组二进制体积、交互帧差分及覆盖范围。
 
+[嵌入式基准](bench/boards.md)对照 RK3506 与 ESP32-S3 上的 62 项绘制耗时、体积、堆栈与像素差异。
+
 ```cx
 import roman;
 

@@ -1,27 +1,51 @@
 /* Keep generated CX names and slice layouts private to this translation unit. */
 #include "roman.h"
-#if defined(__ARM_NEON) && defined(__AARCH64EL__) && !defined(ROMAN_FORCE_SCALAR)
+#if defined(__ARM_NEON) && (defined(__AARCH64EL__) || defined(__ARMEL__)) && !defined(ROMAN_FORCE_SCALAR)
 #define ROMAN_NEON 1
 #define roman_composite_row roman_scalar_composite_row
 #define roman_layer_row roman_scalar_layer_row
 #define roman_filter roman_scalar_filter
+#define roman_ink_row roman_scalar_ink_row
+#define roman_mask_row roman_scalar_mask_row
+#define roman_span roman_scalar_span
+#endif
+/* On ARMv7 Cortex-A7, Clang's auto-vectorizer widens 64-bit ellipse loops into
+ * NEON-to-GPR vmov stalls and bloats Cx_RomanArcs__draw 8.5x. Keep the CX
+ * scalar code on VFPv4 and reserve NEON for platform/neon.h. */
+#if defined(__clang__) && defined(__ARMEL__) && !defined(__aarch64__) && defined(__ARM_NEON)
+#define ROMAN_ARMV7_SCALAR_GUARD 1
+#pragma clang attribute push(__attribute__((target("no-neon"))), apply_to = function)
 #endif
 #include "roman-generated.inc"
+#ifdef ROMAN_ARMV7_SCALAR_GUARD
+#pragma clang attribute pop
+#endif
 
 #ifdef ROMAN_NEON
 #undef roman_composite_row
 #undef roman_layer_row
 #undef roman_filter
+#undef roman_ink_row
+#undef roman_mask_row
+#undef roman_span
 #include "platform/neon.h"
 
 void roman_composite_row(uint32_t *dst,uint32_t *src,uint32_t *mask,int32_t count,uint32_t op,
                          float left,float right,float top,float bottom,bool opaque)
 {
-    if(!mask && !opaque && left<=0 && right>=count && top<=0 && bottom>=1 && count>=8){
-        if(op==ROMAN_SRC){__builtin_memmove(dst,src,(size_t)count*4);return;}
-        int x=blend8(dst,src,NULL,count,op,255);
-        dst+=x;src+=x;count-=x;left-=x;right-=x;
-        if(!count)return;
+    if(!opaque && count>=8){
+        if(!mask && left<=0 && right>=count && top<=0 && bottom>=1){
+            if(op==ROMAN_DST)return;
+            if(op==ROMAN_SRC){__builtin_memmove(dst,src,(size_t)count*4);return;}
+            if(op==ROMAN_CLEAR){__builtin_memset(dst,0,(size_t)count*4);return;}
+            int x=blend8(dst,src,NULL,count,op,255);
+            dst+=x;src+=x;count-=x;left-=x;right-=x;
+            if(!count)return;
+        }else if(mask && op==ROMAN_SRC){
+            int x=blend_masked_copy8(dst,src,mask,count);
+            dst+=x;src+=x;mask+=x;count-=x;left-=x;right-=x;
+            if(!count)return;
+        }
     }
     roman_scalar_composite_row(dst,src,mask,count,op,left,right,top,bottom,opaque);
 }
@@ -82,7 +106,6 @@ void roman_draw_image(RomanTarget dst, RomanWindow clip, RomanTarget src, RomanW
 {
     if (!roman_target_valid(src)) return;
     Cx_Roman view = view_of(dst, clip);
-#ifdef ROMAN_NEON
     /* Unscaled, pixel-aligned layers include cached images, projected strips
      * and backdrop tiles. Clipping must not shift the source origin. */
     if(r.left>=-1048576 && r.top>=-1048576 && r.left<=1048576 && r.top<=1048576 &&
@@ -99,7 +122,6 @@ void roman_draw_image(RomanTarget dst, RomanWindow clip, RomanTarget src, RomanW
         }
         return;
     }
-#endif
     Cx_RomanImage image = {0};
     CxMutSlice_u32 pixels = {src.pixels, (size_t)src.height * src.stride};
     if (Cx_RomanImage__attach(&image, pixels, src.width, src.height, src.stride))
@@ -111,10 +133,27 @@ void roman_clear_rect(RomanTarget d, int x, int y, int w, int h, uint32_t argb)
     if (!roman_target_valid(d) || x < 0 || y < 0 || w <= 0 || h <= 0 ||
         x > d.width-w || y > d.height-h) return;
     uint32_t p = roman_premultiply(argb);
+    if (!p && x == 0 && w == d.stride) {
+        __builtin_memset(d.pixels + (size_t)y * d.stride, 0, (size_t)h * d.stride * 4);
+        return;
+    }
+#ifdef ROMAN_NEON
+    uint32x4_t v = vdupq_n_u32(p);
+    for (int j = y; j < y+h; j++) {
+        uint32_t *row = d.pixels + (size_t)j * d.stride + x;
+        int i = 0;
+        for (; i <= w-8; i += 8) {
+            vst1q_u32(row + i, v);
+            vst1q_u32(row + i + 4, v);
+        }
+        for (; i < w; i++) row[i] = p;
+    }
+#else
     for (int j = y; j < y+h; j++) {
         uint32_t *row = d.pixels + (size_t)j * d.stride + x;
         for (int i = 0; i < w; i++) row[i] = p;
     }
+#endif
 }
 
 void roman_blend_row(uint32_t *dst, const uint32_t *src, int32_t count, uint8_t opacity)

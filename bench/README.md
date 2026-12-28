@@ -1,5 +1,7 @@
 # Roman 与 Cairo + Pixman 同机对照
 
+[嵌入式对照](boards.md)记录 RK3506（默认与 NEON 两组）和 ESP32-S3（Dew V84）实板上的 62 项实测数据与复测方法。下文的主机计时均来自 Apple M4。
+
 ## 圆角和遮罩优化复测
 
 在同一台 Apple M4 上重新交替运行 Cairo + Pixman、[首版 Roman](https://github.com/shezw/roman/commit/2049920357aeaeadcb60db3a215dced190b26ab2)、新版 Roman 标量和 NEON 构建。固定 Aster 场景和链接参数，仅替换 Roman 核心。每项 11 轮，每轮 64 次，纯构建项为 6,400 次，单位为 µs。最后一列为同轮首版耗时除以新版耗时。两次实验的机器负载有差异，避免跨表求比值。

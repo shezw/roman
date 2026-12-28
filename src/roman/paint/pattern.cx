@@ -51,15 +51,28 @@ priv fn roman_extent(f64* m, f64 u, f64 v, u32 repeat) -> u32 {
     return sum <= 0 ? 0u : (sum*127.5+0.5) as <u32>;
 }
 
+priv fn roman_q8_pair(u32 a, u32 b, u32 c, u32 d, u32 fx, u32 fy) -> u32 {
+    let m = 0x00ff00ffu;
+    let ifx = 256u - fx;
+    let ify = 256u - fy;
+    let top = (a & m) * ifx + (b & m) * fx;
+    let bot = (c & m) * ifx + (d & m) * fx;
+    let lo = (top & 65535u) * ify + (bot & 65535u) * fy + 32768u;
+    let hi = (top >> 16) * ify + (bot >> 16) * fy + 32768u;
+    return (lo >> 16) | ((hi >> 16) << 16);
+}
+
+priv fn roman_sample4_q8(u32 a, u32 b, u32 c, u32 d, u32 fx, u32 fy) -> u32 {
+    return roman_q8_pair(a,b,c,d,fx,fy) |
+          (roman_q8_pair(a >> 8,b >> 8,c >> 8,d >> 8,fx,fy) << 8);
+}
+
 // Four premultiplied samples, one rounding at the end of each channel.
 pub fn roman_sample4(u32 a, u32 b, u32 c, u32 d, f32 dx, f32 dy) -> u32 {
-    u32 result = 0u;
-    for (u32 k = 0u; k < 32u; k += 8u) {
-        let top = ((a >> k) & 255u) as <f32> * (1-dx) + ((b >> k) & 255u) as <f32> * dx;
-        let bot = ((c >> k) & 255u) as <f32> * (1-dx) + ((d >> k) & 255u) as <f32> * dx;
-        result |= ((top*(1-dy) + bot*dy + 0.5) as <u32>) << k;
-    }
-    return result;
+    f32 half = 0.5;
+    let fx = (dx * 256 + half) as <u32>;
+    let fy = (dy * 256 + half) as <u32>;
+    return roman_sample4_q8(a,b,c,d,fx,fy);
 }
 
 priv fn roman_texel(u32* src, usize w, usize h, usize pitch, f64 u, f64 v, bool smooth) -> u32 {
@@ -73,8 +86,21 @@ priv fn roman_texel(u32* src, usize w, usize h, usize pitch, f64 u, f64 v, bool 
     if !smooth { return src[j*pitch+i]; }
     let r = i+1 == w ? 0 as <usize> : i+1;
     let b = j+1 == h ? 0 as <usize> : j+1;
-    return roman_sample4(src[j*pitch+i],src[j*pitch+r],src[b*pitch+i],src[b*pitch+r],
-        (x-__builtin_floor(x)) as <f32>,(y-__builtin_floor(y)) as <f32>);
+    let fx = ((x - (i as <f64>))*256 + 0.5) as <u32>;
+    let fy = ((y - (j as <f64>))*256 + 0.5) as <u32>;
+    return roman_sample4_q8(src[j*pitch+i],src[j*pitch+r],src[b*pitch+i],src[b*pitch+r],fx,fy);
+}
+
+// Wrap a signed Q16 texel coordinate into [0, limit).
+priv fn roman_wrap_q16(i32 t, i32 limit) -> i32 {
+    if t < 0 {
+        t += limit;
+        if t < 0 { t %= limit; if t < 0 { t += limit; } }
+    } else if t >= limit {
+        t -= limit;
+        if t >= limit { t %= limit; }
+    }
+    return t;
 }
 
 // Replace the existing path coverage with the filtered, clipped pattern.
@@ -84,15 +110,95 @@ pub fn roman_pattern_row(u32* dst, i32 count, u32* src, usize w, usize h, usize 
     let ry = (repeat & 2u) != 0u;
     let du = (__builtin_fabs(m[0])+__builtin_fabs(m[2]))*0.5;
     let dv = (__builtin_fabs(m[1])+__builtin_fabs(m[3]))*0.5;
+    let px0 = x + 0.5;
+    let py = y + 0.5;
+    f64 u = px0*m[0] + py*m[2] + m[4];
+    f64 v = px0*m[1] + py*m[3] + m[5];
+    let step_u = m[0];
+    let step_v = m[1];
+    let wf = w as <f64>;
+    let hf = h as <f64>;
+    if w <= 16384 && h <= 16384 &&
+       __builtin_fabs(step_u)*wf < 16384 && __builtin_fabs(step_v)*hf < 16384 {
+        let w16 = (w as <i32>) << 16;
+        let h16 = (h as <i32>) << 16;
+        let shift = smooth ? 0.5 : 0.0;
+        let tx0 = (u - __builtin_floor(u))*wf - shift;
+        let ty0 = (v - __builtin_floor(v))*hf - shift;
+        i32 tx = roman_wrap_q16((tx0*65536 + (tx0 >= 0 ? 0.5 : -0.5)) as <i32>, w16);
+        i32 ty = roman_wrap_q16((ty0*65536 + (ty0 >= 0 ? 0.5 : -0.5)) as <i32>, h16);
+        let dtx_f = step_u*wf*65536;
+        let dty_f = step_v*hf*65536;
+        let dtx = (dtx_f + (dtx_f >= 0 ? 0.5 : -0.5)) as <i32>;
+        let dty = (dty_f + (dty_f >= 0 ? 0.5 : -0.5)) as <i32>;
+        if rx && ry {
+            for (i32 i = 0; i < count; i++) {
+                let alpha = dst[i] >> 24;
+                if alpha != 0u {
+                    let ix = (tx >> 16) as <usize>;
+                    let iy = (ty >> 16) as <usize>;
+                    u32 color = src[iy*pitch+ix];
+                    if smooth {
+                        let r = ix+1 == w ? 0 as <usize> : ix+1;
+                        let b = iy+1 == h ? 0 as <usize> : iy+1;
+                        let fx = (((tx & 65535) + 128) >> 8) as <u32>;
+                        let fy = (((ty & 65535) + 128) >> 8) as <u32>;
+                        color = roman_sample4_q8(color,src[iy*pitch+r],src[b*pitch+ix],src[b*pitch+r],fx,fy);
+                    }
+                    let c = opacity == 255u ? color : roman_scale(color,opacity);
+                    dst[i] = alpha == 255u ? c : roman_scale(c,alpha);
+                }
+                tx = roman_wrap_q16(tx + dtx, w16);
+                ty = roman_wrap_q16(ty + dty, h16);
+            }
+            return;
+        }
+        let u_lo = -du;
+        let u_hi = 1 + du;
+        let v_lo = -dv;
+        let v_hi = 1 + dv;
+        for (i32 i = 0; i < count; i++) {
+            let alpha = dst[i] >> 24;
+            if alpha != 0u {
+                if (!rx && (u <= u_lo || u >= u_hi)) || (!ry && (v <= v_lo || v >= v_hi)) {
+                    dst[i] = 0u;
+                } else {
+                    u32 scale = opacity;
+                    if (!rx && (u-du < 0 || u+du > 1)) || (!ry && (v-dv < 0 || v+dv > 1)) {
+                        scale = (opacity*roman_extent(m,u,v,repeat)+127u)/255u;
+                    }
+                    let ix = (tx >> 16) as <usize>;
+                    let iy = (ty >> 16) as <usize>;
+                    u32 color = src[iy*pitch+ix];
+                    if smooth {
+                        let r = ix+1 == w ? 0 as <usize> : ix+1;
+                        let b = iy+1 == h ? 0 as <usize> : iy+1;
+                        let fx = (((tx & 65535) + 128) >> 8) as <u32>;
+                        let fy = (((ty & 65535) + 128) >> 8) as <u32>;
+                        color = roman_sample4_q8(color,src[iy*pitch+r],src[b*pitch+ix],src[b*pitch+r],fx,fy);
+                    }
+                    let c = scale == 255u ? color : roman_scale(color,scale);
+                    dst[i] = alpha == 255u ? c : roman_scale(c,alpha);
+                }
+            }
+            u += step_u;
+            v += step_v;
+            tx = roman_wrap_q16(tx + dtx, w16);
+            ty = roman_wrap_q16(ty + dty, h16);
+        }
+        return;
+    }
     for (i32 i = 0; i < count; i++) {
         let alpha = dst[i] >> 24;
-        if alpha == 0u { continue; }
-        let px = x + (i as <f64>) + 0.5;
-        let py = y + 0.5;
-        let u = px*m[0]+py*m[2]+m[4];
-        let v = px*m[1]+py*m[3]+m[5];
+        if alpha == 0u {
+            u += step_u;
+            v += step_v;
+            continue;
+        }
         if (!rx && (u+du <= 0 || u-du >= 1)) || (!ry && (v+dv <= 0 || v-dv >= 1)) {
             dst[i] = 0u;
+            u += step_u;
+            v += step_v;
             continue;
         }
         u32 scale = opacity;
@@ -101,5 +207,7 @@ pub fn roman_pattern_row(u32* dst, i32 count, u32* src, usize w, usize h, usize 
         }
         let color = roman_texel(src,w,h,pitch,u,v,smooth);
         dst[i] = roman_scale(roman_scale(color,scale),alpha);
+        u += step_u;
+        v += step_v;
     }
 }

@@ -21,6 +21,12 @@ pub const u32 ROMAN_OVERLAY = 15u;
 pub const u32 ROMAN_DARKEN = 16u;
 pub const u32 ROMAN_LIGHTEN = 17u;
 
+// Exact round(v / 255) for v in 0..65025 without hardware division.
+priv fn roman_div255(u32 v) -> u32 {
+    let t = v + 128u;
+    return (t + (t >> 8)) >> 8;
+}
+
 // Round a weighted sum once. For ATOP, XOR and clip interpolation each
 // associated channel sum is bounded by 255*255, including the alpha lane.
 priv fn roman_mix_pair(u32 a, u32 wa, u32 b, u32 wb) -> u32 {
@@ -48,40 +54,310 @@ pub fn roman_compose(u32 s, u32 d, u32 op) -> u32 {
     if op == ROMAN_ATOP { return roman_mix(s,da,d,255u - sa); }
     if op == ROMAN_DST_ATOP { return roman_mix(s,255u - da,d,sa); }
     if op == ROMAN_XOR { return roman_mix(s,255u - da,d,255u - sa); }
-    if op > ROMAN_LIGHTEN { return roman_advanced(s,d,op); }
-    u32 result = 0u;
-    for (u32 k = 0u; k < 32u; k += 8u) {
+    if op == ROMAN_ADD {
+        u32 res = 0u;
+        for (u32 k = 0u; k < 32u; k += 8u) {
+            let v = ((s >> k) & 255u) + ((d >> k) & 255u);
+            res |= (v > 255u ? 255u : v) << k;
+        }
+        return res;
+    }
+    if op == ROMAN_SCREEN {
+        u32 res = 0u;
+        for (u32 k = 0u; k < 32u; k += 8u) {
+            let a = (s >> k) & 255u;
+            let b = (d >> k) & 255u;
+            let v = a + b - roman_div255(a*b);
+            res |= (v > 255u ? 255u : v) << k;
+        }
+        return res;
+    }
+    if op > ROMAN_LIGHTEN && op != ROMAN_HARD_LIGHT &&
+       op != ROMAN_DIFFERENCE && op != ROMAN_EXCLUSION {
+        return roman_advanced(s,d,op);
+    }
+    let inv_sa = 255u - sa;
+    let inv_da = 255u - da;
+    u32 result = (sa + roman_div255(da * inv_sa)) << 24;
+    for (u32 k = 0u; k < 24u; k += 8u) {
         let a = (s >> k) & 255u;
         let b = (d >> k) & 255u;
-        u32 v = a + b;
-        if op == ROMAN_SCREEN { v -= (a*b + 127u)/255u; }
-        else if op != ROMAN_ADD {
-            // Blend in the overlap only. These are alpha-weighted products,
-            // so transparent inputs never require division by alpha.
-            u32 overlap = a*b;
-            if op == ROMAN_OVERLAY {
-                overlap = 2u*b <= da ? 2u*a*b : sa*da-2u*(sa-a)*(da-b);
-            } else if op == ROMAN_DARKEN {
-                overlap = a*da < b*sa ? a*da : b*sa;
-            } else if op == ROMAN_LIGHTEN {
-                overlap = a*da > b*sa ? a*da : b*sa;
-            }
-            v = (a*(255u-da) + b*(255u-sa) + overlap + 127u)/255u;
+        // Blend in the overlap only. These are alpha-weighted products,
+        // so transparent inputs never require division by alpha.
+        u32 overlap = a*b;
+        if op == ROMAN_OVERLAY {
+            overlap = 2u*b <= da ? 2u*a*b : sa*da-2u*(sa-a)*(da-b);
+        } else if op == ROMAN_HARD_LIGHT {
+            overlap = 2u*a <= sa ? 2u*a*b : sa*da-2u*(sa-a)*(da-b);
+        } else if op == ROMAN_DARKEN {
+            overlap = a*da < b*sa ? a*da : b*sa;
+        } else if op == ROMAN_LIGHTEN {
+            overlap = a*da > b*sa ? a*da : b*sa;
+        } else if op == ROMAN_DIFFERENCE {
+            let ad = a*da;
+            let bs = b*sa;
+            overlap = ad > bs ? ad - bs : bs - ad;
+        } else if op == ROMAN_EXCLUSION {
+            overlap = a*da + b*sa - 2u*a*b;
         }
+        let v = roman_div255(a*inv_da + b*inv_sa + overlap);
         result |= (v > 255u ? 255u : v) << k;
     }
     return result;
 }
 
+// Fast unswitched full-coverage row loops avoid per-pixel op/mask/clip dispatch.
+priv fn roman_compose_full(u32* dst, u32* src, i32 count, u32 op) {
+    if op == ROMAN_OVER { roman_over_row(dst,src,count,255u); return; }
+    if op == ROMAN_DST { return; }
+    if op == ROMAN_SRC {
+        for (i32 i = 0; i < count; i++) { dst[i] = src[i]; }
+        return;
+    }
+    if op == ROMAN_CLEAR {
+        for (i32 i = 0; i < count; i++) { dst[i] = 0u; }
+        return;
+    }
+    if op == ROMAN_IN {
+        for (i32 i = 0; i < count; i++) { dst[i] = roman_scale(src[i], dst[i] >> 24); }
+        return;
+    }
+    if op == ROMAN_DST_IN {
+        for (i32 i = 0; i < count; i++) { dst[i] = roman_scale(dst[i], src[i] >> 24); }
+        return;
+    }
+    if op == ROMAN_OUT {
+        for (i32 i = 0; i < count; i++) { dst[i] = roman_scale(src[i], 255u - (dst[i] >> 24)); }
+        return;
+    }
+    if op == ROMAN_DST_OUT {
+        for (i32 i = 0; i < count; i++) { dst[i] = roman_scale(dst[i], 255u - (src[i] >> 24)); }
+        return;
+    }
+    if op == ROMAN_DST_OVER {
+        for (i32 i = 0; i < count; i++) {
+            let d = dst[i];
+            let inv = 255u - (d >> 24);
+            if inv != 0u { dst[i] = d + roman_scale(src[i], inv); }
+        }
+        return;
+    }
+    if op == ROMAN_ATOP {
+        for (i32 i = 0; i < count; i++) {
+            let s = src[i];
+            let d = dst[i];
+            dst[i] = roman_mix(s, d >> 24, d, 255u - (s >> 24));
+        }
+        return;
+    }
+    if op == ROMAN_DST_ATOP {
+        for (i32 i = 0; i < count; i++) {
+            let s = src[i];
+            let d = dst[i];
+            dst[i] = roman_mix(s, 255u - (d >> 24), d, s >> 24);
+        }
+        return;
+    }
+    if op == ROMAN_XOR {
+        for (i32 i = 0; i < count; i++) {
+            let s = src[i];
+            let d = dst[i];
+            dst[i] = roman_mix(s, 255u - (d >> 24), d, 255u - (s >> 24));
+        }
+        return;
+    }
+    if op == ROMAN_ADD {
+        for (i32 i = 0; i < count; i++) {
+            let s = src[i];
+            if s == 0u { continue; }
+            let d = dst[i];
+            let b = (s & 255u) + (d & 255u);
+            let g = ((s >> 8) & 255u) + ((d >> 8) & 255u);
+            let r = ((s >> 16) & 255u) + ((d >> 16) & 255u);
+            let a = (s >> 24) + (d >> 24);
+            dst[i] = (b > 255u ? 255u : b) |
+                     ((g > 255u ? 255u : g) << 8) |
+                     ((r > 255u ? 255u : r) << 16) |
+                     ((a > 255u ? 255u : a) << 24);
+        }
+        return;
+    }
+    if op == ROMAN_SCREEN {
+        for (i32 i = 0; i < count; i++) {
+            let s = src[i];
+            if s == 0u { continue; }
+            let d = dst[i];
+            let sb = s & 255u; let db = d & 255u;
+            let sg = (s >> 8) & 255u; let dg = (d >> 8) & 255u;
+            let sr = (s >> 16) & 255u; let dr = (d >> 16) & 255u;
+            let sa = s >> 24; let da = d >> 24;
+            dst[i] = (sb + db - roman_div255(sb*db)) |
+                     ((sg + dg - roman_div255(sg*dg)) << 8) |
+                     ((sr + dr - roman_div255(sr*dr)) << 16) |
+                     ((sa + da - roman_div255(sa*da)) << 24);
+        }
+        return;
+    }
+    if op == ROMAN_MULTIPLY {
+        for (i32 i = 0; i < count; i++) {
+            let s = src[i];
+            if s == 0u { continue; }
+            let d = dst[i];
+            let sa = s >> 24; let da = d >> 24;
+            let inv_sa = 255u - sa; let inv_da = 255u - da;
+            let sb = s & 255u; let db = d & 255u;
+            let sg = (s >> 8) & 255u; let dg = (d >> 8) & 255u;
+            let sr = (s >> 16) & 255u; let dr = (d >> 16) & 255u;
+            dst[i] = roman_div255(sb*inv_da + db*inv_sa + sb*db) |
+                     (roman_div255(sg*inv_da + dg*inv_sa + sg*dg) << 8) |
+                     (roman_div255(sr*inv_da + dr*inv_sa + sr*dr) << 16) |
+                     ((sa + roman_div255(da*inv_sa)) << 24);
+        }
+        return;
+    }
+    if op == ROMAN_DARKEN {
+        for (i32 i = 0; i < count; i++) {
+            let s = src[i];
+            if s == 0u { continue; }
+            let d = dst[i];
+            let sa = s >> 24; let da = d >> 24;
+            let inv_sa = 255u - sa; let inv_da = 255u - da;
+            let sb = s & 255u; let db = d & 255u;
+            let sg = (s >> 8) & 255u; let dg = (d >> 8) & 255u;
+            let sr = (s >> 16) & 255u; let dr = (d >> 16) & 255u;
+            let ob = sb*da < db*sa ? sb*da : db*sa;
+            let og = sg*da < dg*sa ? sg*da : dg*sa;
+            let or_ = sr*da < dr*sa ? sr*da : dr*sa;
+            dst[i] = roman_div255(sb*inv_da + db*inv_sa + ob) |
+                     (roman_div255(sg*inv_da + dg*inv_sa + og) << 8) |
+                     (roman_div255(sr*inv_da + dr*inv_sa + or_) << 16) |
+                     ((sa + roman_div255(da*inv_sa)) << 24);
+        }
+        return;
+    }
+    if op == ROMAN_LIGHTEN {
+        for (i32 i = 0; i < count; i++) {
+            let s = src[i];
+            if s == 0u { continue; }
+            let d = dst[i];
+            let sa = s >> 24; let da = d >> 24;
+            let inv_sa = 255u - sa; let inv_da = 255u - da;
+            let sb = s & 255u; let db = d & 255u;
+            let sg = (s >> 8) & 255u; let dg = (d >> 8) & 255u;
+            let sr = (s >> 16) & 255u; let dr = (d >> 16) & 255u;
+            let ob = sb*da > db*sa ? sb*da : db*sa;
+            let og = sg*da > dg*sa ? sg*da : dg*sa;
+            let or_ = sr*da > dr*sa ? sr*da : dr*sa;
+            dst[i] = roman_div255(sb*inv_da + db*inv_sa + ob) |
+                     (roman_div255(sg*inv_da + dg*inv_sa + og) << 8) |
+                     (roman_div255(sr*inv_da + dr*inv_sa + or_) << 16) |
+                     ((sa + roman_div255(da*inv_sa)) << 24);
+        }
+        return;
+    }
+    if op == ROMAN_DIFFERENCE {
+        for (i32 i = 0; i < count; i++) {
+            let s = src[i];
+            if s == 0u { continue; }
+            let d = dst[i];
+            let sa = s >> 24; let da = d >> 24;
+            let inv_sa = 255u - sa; let inv_da = 255u - da;
+            let sb = s & 255u; let db = d & 255u;
+            let sg = (s >> 8) & 255u; let dg = (d >> 8) & 255u;
+            let sr = (s >> 16) & 255u; let dr = (d >> 16) & 255u;
+            let adb = sb*da; let bsb = db*sa; let ob = adb > bsb ? adb - bsb : bsb - adb;
+            let adg = sg*da; let bsg = dg*sa; let og = adg > bsg ? adg - bsg : bsg - adg;
+            let adr = sr*da; let bsr = dr*sa; let or_ = adr > bsr ? adr - bsr : bsr - adr;
+            dst[i] = roman_div255(sb*inv_da + db*inv_sa + ob) |
+                     (roman_div255(sg*inv_da + dg*inv_sa + og) << 8) |
+                     (roman_div255(sr*inv_da + dr*inv_sa + or_) << 16) |
+                     ((sa + roman_div255(da*inv_sa)) << 24);
+        }
+        return;
+    }
+    if op == ROMAN_EXCLUSION {
+        for (i32 i = 0; i < count; i++) {
+            let s = src[i];
+            if s == 0u { continue; }
+            let d = dst[i];
+            let sa = s >> 24; let da = d >> 24;
+            let inv_sa = 255u - sa; let inv_da = 255u - da;
+            let sb = s & 255u; let db = d & 255u;
+            let sg = (s >> 8) & 255u; let dg = (d >> 8) & 255u;
+            let sr = (s >> 16) & 255u; let dr = (d >> 16) & 255u;
+            let ob = sb*da + db*sa - 2u*sb*db;
+            let og = sg*da + dg*sa - 2u*sg*dg;
+            let or_ = sr*da + dr*sa - 2u*sr*dr;
+            dst[i] = roman_div255(sb*inv_da + db*inv_sa + ob) |
+                     (roman_div255(sg*inv_da + dg*inv_sa + og) << 8) |
+                     (roman_div255(sr*inv_da + dr*inv_sa + or_) << 16) |
+                     ((sa + roman_div255(da*inv_sa)) << 24);
+        }
+        return;
+    }
+    if op == ROMAN_OVERLAY || op == ROMAN_HARD_LIGHT {
+        let is_overlay = op == ROMAN_OVERLAY;
+        for (i32 i = 0; i < count; i++) {
+            let s = src[i];
+            if s == 0u { continue; }
+            let d = dst[i];
+            let sa = s >> 24; let da = d >> 24;
+            let inv_sa = 255u - sa; let inv_da = 255u - da;
+            let sada = sa*da;
+            let sb = s & 255u; let db = d & 255u;
+            let sg = (s >> 8) & 255u; let dg = (d >> 8) & 255u;
+            let sr = (s >> 16) & 255u; let dr = (d >> 16) & 255u;
+            let ob = (is_overlay ? 2u*db <= da : 2u*sb <= sa) ? 2u*sb*db : sada - 2u*(sa-sb)*(da-db);
+            let og = (is_overlay ? 2u*dg <= da : 2u*sg <= sa) ? 2u*sg*dg : sada - 2u*(sa-sg)*(da-dg);
+            let or_ = (is_overlay ? 2u*dr <= da : 2u*sr <= sa) ? 2u*sr*dr : sada - 2u*(sa-sr)*(da-dr);
+            dst[i] = roman_div255(sb*inv_da + db*inv_sa + ob) |
+                     (roman_div255(sg*inv_da + dg*inv_sa + og) << 8) |
+                     (roman_div255(sr*inv_da + dr*inv_sa + or_) << 16) |
+                     ((sa + roman_div255(da*inv_sa)) << 24);
+        }
+        return;
+    }
+    for (i32 i = 0; i < count; i++) {
+        let s = src[i];
+        if s != 0u { dst[i] = roman_compose(s, dst[i], op); }
+    }
+}
+
 // Group opacity and optional alpha mask are applied once to the isolated
 // layer before blending. This is distinct from clipping a COPY operation.
 pub fn roman_layer_row(u32* dst, u32* src, u32*? mask, i32 count, u32 opacity, u32 op) {
-    if op == ROMAN_OVER && mask == null {
-        roman_over_row(dst,src,count,opacity);
+    if opacity == 0u { return; }
+    if mask == null {
+        if op == ROMAN_OVER { roman_over_row(dst,src,count,opacity); return; }
+        if opacity == 255u { roman_compose_full(dst,src,count,op); return; }
+        if op >= ROMAN_ADD {
+            for (i32 x = 0; x < count; x++) {
+                let p = src[x];
+                if p != 0u { dst[x] = roman_compose(roman_scale(p,opacity),dst[x],op); }
+            }
+            return;
+        }
+        for (i32 x = 0; x < count; x++) {
+            dst[x] = roman_compose(roman_scale(src[x],opacity),dst[x],op);
+        }
+        return;
+    }
+    if op == ROMAN_OVER {
+        for (i32 x = 0; x < count; x++) {
+            let m = mask[x] >> 24;
+            if m == 0u { continue; }
+            let a = opacity == 255u ? m : roman_div255(m * opacity);
+            if a == 0u { continue; }
+            u32 p = src[x];
+            if p == 0u { continue; }
+            if a < 255u { p = roman_scale(p,a); }
+            let inv = 255u - (p >> 24);
+            dst[x] = inv == 0u ? p : p + roman_scale(dst[x],inv);
+        }
         return;
     }
     for (i32 x = 0; x < count; x++) {
-        let a = mask == null ? opacity : ((mask[x] >> 24)*opacity+127u)/255u;
+        let a = roman_div255((mask[x] >> 24)*opacity);
         if a != 0u { dst[x] = roman_compose(roman_scale(src[x],a),dst[x],op); }
     }
 }
@@ -97,8 +373,16 @@ priv fn roman_overlap(f32 start, f32 end, f32 at) -> f32 {
 pub fn roman_composite_row(u32* dst, u32* src, u32*? mask, i32 count, u32 op,
                            f32 left, f32 right, f32 top, f32 bottom, bool opaque) {
     let full = mask == null && left <= 0 && right >= count as <f32> && top <= 0 && bottom >= 1;
-    if full && op == ROMAN_OVER && !opaque {
-        roman_over_row(dst,src,count,255u);
+    if full && !opaque {
+        roman_compose_full(dst,src,count,op);
+        return;
+    }
+    if mask != null && !opaque && op == ROMAN_SRC {
+        for (i32 i = 0; i < count; i++) {
+            let m = mask[i] >> 24;
+            if m == 255u { dst[i] = src[i]; }
+            else if m != 0u { dst[i] = roman_mix(src[i], m, dst[i], 255u - m); }
+        }
         return;
     }
     let height = roman_overlap(top,bottom,0);
@@ -121,11 +405,19 @@ pub fn roman_composite_row(u32* dst, u32* src, u32*? mask, i32 count, u32 op,
 // A8 glyph coverage can target either a color surface or another mask.
 pub fn roman_ink_row(u32*? dst, u8*? alpha, u8* mask, i32 count, u32 argb) {
     let ink = roman_premultiply(argb);
-    for (i32 i = 0; i < count; i++) {
-        let s = roman_scale(ink, mask[i] as <u32>);
-        let inverse = 255u - (s >> 24);
-        if dst != null { dst[i] = s + roman_scale(dst[i],inverse); }
-        else if alpha != null { alpha[i] = ((s >> 24) + roman_scale(alpha[i] as <u32>,inverse)) as <u8>; }
+    let ia = ink >> 24;
+    if ia == 0u { return; }
+    if dst != null {
+        for (i32 i = 0; i < count; i++) {
+            let s = roman_scale(ink, mask[i] as <u32>);
+            dst[i] = s + roman_scale(dst[i], 255u - (s >> 24));
+        }
+    } else if alpha != null {
+        for (i32 i = 0; i < count; i++) {
+            let sa = roman_div255(ia * (mask[i] as <u32>));
+            let d = alpha[i] as <u32>;
+            alpha[i] = (sa + roman_div255(d * (255u - sa))) as <u8>;
+        }
     }
 }
 

@@ -33,6 +33,37 @@ static void rows(void)
             roman_composite_row(a+1,src+1,NULL,n,op,0,n,0,1,false);
             roman_scalar_composite_row(b+1,src+1,NULL,n,op,0,n,0,1,false);
             assert(!memcmp(a,b,sizeof a));
+            if(op==ROMAN_SRC){
+                roman_composite_row(a+1,src+1,mask+1,n,op,0,n,0,1,false);
+                roman_scalar_composite_row(b+1,src+1,mask+1,n,op,0,n,0,1,false);
+                assert(!memcmp(a,b,sizeof a));
+            }
+        }
+    }
+    uint8_t m8[N],a8[N],b8[N];
+    for(int n=1;n<N-1;n++){
+        for(unsigned j=0;j<16;j++){
+            uint32_t col=j==0?0xff123456u:j==1?0x00abcdefu:next_word();
+            for(int i=0;i<N;i++){
+                m8[i]=(uint8_t)(next_word()>>24);
+                a[i]=b[i]=roman_premultiply(next_word());
+                a8[i]=b8[i]=(uint8_t)(next_word()>>24);
+                mask[i]=next_word();
+            }
+            roman_ink_row(a+1,NULL,m8+1,n,col);
+            roman_scalar_ink_row(b+1,NULL,m8+1,n,col);
+            assert(!memcmp(a,b,sizeof a));
+            roman_ink_row(NULL,a8+1,m8+1,n,col);
+            roman_scalar_ink_row(NULL,b8+1,m8+1,n,col);
+            assert(!memcmp(a8,b8,sizeof a8));
+            roman_mask_row(a+1,mask+1,n);
+            roman_scalar_mask_row(b+1,mask+1,n);
+            assert(!memcmp(a,b,sizeof a));
+            int samples=j<2?256:((next_word()&255)+1);
+            uint32_t pre=roman_premultiply(col);
+            roman_span(a,1,1+n,pre,samples);
+            roman_scalar_span(b,1,1+n,pre,samples);
+            assert(!memcmp(a,b,sizeof a));
         }
     }
 }

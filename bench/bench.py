@@ -1,5 +1,6 @@
 """Compare the same Aster entry points using unmodified CMake link flags."""
 from pathlib import Path
+from pixels import tolerance
 import argparse,csv,subprocess as sp,shlex,statistics,random
 here=Path(__file__).resolve().parent
 p=argparse.ArgumentParser()
@@ -8,6 +9,7 @@ for x in ['aster','roman','cairo','legacy','out']:
 p.add_argument('--rounds',type=int,default=9)
 p.add_argument('--cycles',type=int,default=40)
 p.add_argument('--skip-build',action='store_true')
+p.add_argument('--build-only',action='store_true',help='Produce binaries for a separate target runner')
 p.add_argument('--baseline',type=lambda x:Path(x).resolve(),
                help='Roman benchmark executable from a previous run, requiring identical output')
 a=p.parse_args()
@@ -23,7 +25,11 @@ def build(tag,base):
     cmd=shlex.split((t/'link.txt').read_text())
     idx=cmd.index('-o')
     obj=a.out/(tag+'.o')
-    cc=['cc',*flags(t),'-I'+str(a.aster/'tests'),'-I'+str(a.aster/'src'),'-I'+str(a.aster/'src/graphics'),
+    # Clang's target and sysroot are in the CMake rule, outside flags.make.
+    toolchain=[s for s in cmd[:idx] if s.startswith(('--target=','--sysroot=','--gcc-toolchain='))]
+    compiler=next(line.split(' with ',1)[1] for line in (t/'flags.make').read_text().splitlines()
+                  if line.startswith('# compile C with '))
+    cc=[compiler,*toolchain,*flags(t),'-I'+str(a.aster/'tests'),'-I'+str(a.aster/'src'),'-I'+str(a.aster/'src/graphics'),
         '-DBACKEND='+('ASTER_CAIRO' if tag=='cairo' else 'ASTER_ROMAN')]
     if tag=='legacy':cc+=['-DOLD_PIXMAN']
     sp.run(cc+['-c',here/'aster.c','-o',obj],cwd=d,check=True)
@@ -32,13 +38,14 @@ def build(tag,base):
     if tag=='scalar':
         core=d/'CMakeFiles/roman_core.dir'
         o=a.out/'scalar-core.o'
-        sp.run(['cc',*flags(core),'-DROMAN_FORCE_SCALAR=1','-c',here.parent/'c/roman.c','-o',o],cwd=d,check=True)
+        sp.run([compiler,*toolchain,*flags(core),'-DROMAN_FORCE_SCALAR=1','-c',here.parent/'c/roman.c','-o',o],cwd=d,check=True)
         cmd.insert(idx-1,o)
     sp.run(cmd,cwd=d,check=True)
 tags=['cairo','legacy','scalar','roman']
 active=[tag for tag in tags if tag!='legacy' or a.legacy]
 for tag in active:
     if not a.skip_build:build(tag,getattr(a,tag,a.roman))
+if a.build_only:raise SystemExit(0)
 if a.baseline:
     active.append('baseline')
 rng=random.Random(123)
@@ -57,13 +64,6 @@ with (a.out/'samples.csv').open('w') as f:
             for name,time,peak,calls in csv.reader(rows):
                 trace.writerow([i,tag,name,time,peak,calls])
                 times.setdefault(name,{}).setdefault(tag,[]).append((float(time),int(peak),float(calls)))
-# Associated channel error in bytes. Antialiased corners can diverge locally.
-# Also bound the mean so a systematic one-level shift is caught in vector cases.
-def tolerance(name):
-    if name=='clip_in':return 8,0.1
-    if name.startswith(('round','shadow_card','shadow_photo')):return 24,0.25
-    if name in ('perspective','backdrop','gradient','group'):return 16,0.25
-    return 1,0.5
 failures=[]
 def pixels(tag,name):
     return (a.out/(tag+'-frames')/(name+'.bin')).read_bytes()

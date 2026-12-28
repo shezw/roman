@@ -1,4 +1,4 @@
-// One host source for all four builds. Output is checked outside the timed region.
+// Shared Aster workload. Output is checked outside the timed region.
 #include "gfx_internal.h"
 #include "native_pixels.h"
 #include "test_memory.h"
@@ -13,8 +13,13 @@
 AsterStatus aster_pixels_pattern(Aster *,const CanvasPattern *,CanvasMatrix,uint8_t,bool,AsterDrawTarget,uint32_t,uint32_t);
 
 enum { W=192,H=112,N=W*H };
-static uint32_t src[N],dest[N],initial[N],mask[N],work[N];
-static uint8_t ink[(W+4)*(H+1)];
+#ifdef ESP_PLATFORM
+#define FRAME_RAM EXT_RAM_BSS_ATTR
+#else
+#define FRAME_RAM
+#endif
+static FRAME_RAM uint32_t src[N],dest[N],initial[N],mask[N],work[N];
+static FRAME_RAM uint8_t ink[(W+4)*(H+1)];
 static AsterGraphics *g;
 static Aster *owner;
 static AsterBitmap bitmap;
@@ -28,9 +33,13 @@ static void *tracked(void *ctx,size_t n){
     return p;
 }
 static double now(void){
+#ifdef ESP_PLATFORM
+    return (double)esp_timer_get_time();
+#else
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC,&ts);
     return ts.tv_sec*1e6+ts.tv_nsec*1e-3;
+#endif
 }
 static AsterPath *roundbox(void){
     AsterPath *p;
@@ -148,9 +157,14 @@ static void run(int k,int rebuild){
         OK(aster_pixel_scope_close(&scope,ASTER_OK));
     }
 }
+#ifdef ESP_PLATFORM
+static void benchmark(int cycles){
+    (void)test_instance;
+#else
 int main(int argc,char **argv){
     (void)test_instance;CHECK(argc==3);
     const int cycles=atoi(argv[2]);CHECK(cycles>0);
+#endif
     for(unsigned i=0;i<N;i++){
         unsigned a=(i*109+57)%256,b=(i*77+83)%256;
         src[i]=a<<24 | (a*3/4)<<16 | (a/2)<<8 | (i% (a+1));
@@ -187,10 +201,14 @@ int main(int argc,char **argv){
             if(rebuild==2)run(k,0);
             const char *suffix=rebuild==2?"_build_only":rebuild?"_rebuild":"";
             size_t bytes=(k==GAUSS8||k==GLYPH8||k==EXTRACT)?N:sizeof dest;
+#ifdef ESP_PLATFORM
+            report(names[k],suffix,us/iterations,extra,calls/(double)iterations,dest,bytes);
+#else
             char path[1024];snprintf(path,sizeof path,"%s/%s%s.bin",argv[1],names[k],suffix);
             FILE *f=fopen(path,"wb");CHECK(f);CHECK(fwrite(dest,1,bytes,f)==bytes);fclose(f);
             printf("%s%s,%.6f,%zu,%.3f\n",names[k],suffix,us/iterations,extra,calls/(double)iterations);
             fflush(stdout);
+#endif
             aster_vendor_leave(saved);
             aster_graphics_destroy(g);
         }
