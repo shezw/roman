@@ -92,6 +92,239 @@ priv fn roman_interpolate(u32 a, u32 b, f32 s) -> u32 {
     return result;
 }
 
+priv fn roman_ramp_lookup(u32* ramp, f32 t, u8 spread) -> u32 {
+    if t != t { return 0u; }
+    f32 half = 0.5;
+    if spread == 0 {
+        if t <= 0 { return ramp[0]; }
+        if t >= 1 { return ramp[512]; }
+        return ramp[(t * 512 + half) as <i32>];
+    }
+    if __builtin_fabsf(t) >= 16777216 { t = 0; }
+    i32 cell = t as <i32>;
+    if t < (cell as <f32>) { cell--; }
+    t -= cell as <f32>;
+    if spread == 1 && (cell & 1) != 0 { t = 1 - t; }
+    let idx = (t * 512 + half) as <i32>;
+    return ramp[idx < 0 ? 0 : (idx > 512 ? 512 : idx)];
+}
+
+// Precompute a 513-entry (0..512) premultiplied color ramp for smooth gradients.
+// Returns false for sharp/hard stops so those stay on exact stop evaluation.
+pub fn roman_gradient_ramp(RomanInk ink, u32* lut) -> bool {
+    if ink.texture.valid() || ink.stops.len < 2 { return false; }
+    let last = ink.stops.len - 1;
+    if ink.stops[0].offset < 0 || ink.stops[last].offset > 1 { return false; }
+    f32 min_gap = 0.04;
+    for (usize k = 0; k < last; k++) {
+        let gap = ink.stops[k + 1].offset - ink.stops[k].offset;
+        if gap < 0 { return false; }
+        if gap < min_gap && ink.stops[k].color != ink.stops[k + 1].color { return false; }
+    }
+    let pre_first = roman_premultiply(ink.stops[0].color);
+    let pre_last = roman_premultiply(ink.stops[last].color);
+    i32 cur = 0;
+    f32 half = 0.5;
+    for (usize k = 0; k < last; k++) {
+        let o0 = ink.stops[k].offset;
+        let o1 = ink.stops[k + 1].offset;
+        i32 start = (o0 * 512) as <i32>;
+        if (start as <f32>) < o0 * 512 { start++; }
+        if start > 513 { start = 513; }
+        while cur < start { lut[cur] = pre_first; cur++; }
+        if o1 <= o0 { continue; }
+        i32 end = (o1 * 512) as <i32>;
+        if end >= 513 { end = 512; }
+        let c0 = ink.stops[k].color;
+        let c1 = ink.stops[k + 1].color;
+        let a0 = (c0 >> 24) as <i32>; let r0 = ((c0 >> 16) & 255u) as <i32>;
+        let g0 = ((c0 >> 8) & 255u) as <i32>; let b0 = (c0 & 255u) as <i32>;
+        let da = ((c1 >> 24) as <i32>) - a0;
+        let dr = (((c1 >> 16) & 255u) as <i32>) - r0;
+        let dg = (((c1 >> 8) & 255u) as <i32>) - g0;
+        let db = ((c1 & 255u) as <i32>) - b0;
+        let inv_span = 1 / ((o1 - o0) * 512);
+        let s0 = ((cur as <f32>) - o0 * 512) * inv_span;
+        f32 scale20 = 1048576;
+        let drq_f = (dr as <f32>) * inv_span * scale20;
+        let dgq_f = (dg as <f32>) * inv_span * scale20;
+        let dbq_f = (db as <f32>) * inv_span * scale20;
+        let drq = (drq_f + (drq_f >= 0 ? half : -half)) as <i32>;
+        let dgq = (dgq_f + (dgq_f >= 0 ? half : -half)) as <i32>;
+        let dbq = (dbq_f + (dbq_f >= 0 ? half : -half)) as <i32>;
+        let dr0_f = (dr as <f32>) * s0 * scale20;
+        let dg0_f = (dg as <f32>) * s0 * scale20;
+        let db0_f = (db as <f32>) * s0 * scale20;
+        let dr0 = (dr0_f + (dr0_f >= 0 ? half : -half)) as <i32>;
+        let dg0 = (dg0_f + (dg0_f >= 0 ? half : -half)) as <i32>;
+        let db0 = (db0_f + (db0_f >= 0 ? half : -half)) as <i32>;
+        if a0 == 255 && da == 0 {
+            i32 rq = (r0 << 20) + 524288 + dr0;
+            i32 gq = (g0 << 20) + 524288 + dg0;
+            i32 bq = (b0 << 20) + 524288 + db0;
+            for (; cur <= end; cur++) {
+                let rr = (rq >> 20) as <u32>;
+                let gg = (gq >> 20) as <u32>;
+                let bb = (bq >> 20) as <u32>;
+                lut[cur] = 0xff000000u | (rr << 16) | (gg << 8) | bb;
+                rq += drq; gq += dgq; bq += dbq;
+            }
+        } else {
+            let daq_f = (da as <f32>) * inv_span * scale20;
+            let daq = (daq_f + (daq_f >= 0 ? half : -half)) as <i32>;
+            let da0_f = (da as <f32>) * s0 * scale20;
+            let da0 = (da0_f + (da0_f >= 0 ? half : -half)) as <i32>;
+            i32 aq = (a0 << 20) + 2048 + da0;
+            i32 rq = (r0 << 20) + 2048 + dr0;
+            i32 gq = (g0 << 20) + 2048 + dg0;
+            i32 bq = (b0 << 20) + 2048 + db0;
+            for (; cur <= end; cur++) {
+                let aq8 = (aq >> 12) as <u32>;
+                let rq8 = (rq >> 12) as <u32>;
+                let gq8 = (gq >> 12) as <u32>;
+                let bq8 = (bq >> 12) as <u32>;
+                let aa = (aq8 + 128u) >> 8;
+                let af = aq8 + ((aq8 + 128u) >> 8);
+                let rr = (rq8 * af + 0x800000u) >> 24;
+                let gg = (gq8 * af + 0x800000u) >> 24;
+                let bb = (bq8 * af + 0x800000u) >> 24;
+                lut[cur] = (aa << 24) | (rr << 16) | (gg << 8) | bb;
+                aq += daq; rq += drq; gq += dgq; bq += dbq;
+            }
+        }
+    }
+    while cur < 513 { lut[cur] = pre_last; cur++; }
+    return true;
+}
+
+pub fn roman_sample_strip_ramp(RomanInk ink, u32*? ramp, u32* row, i32 x, i32 y, i32 count) {
+    if count <= 0 { return; }
+    f32 half = 0.5;
+    if ink.texture.valid() {
+        let fy = (y as <f32>) + half;
+        ink.texture.sample_affine_at(row, x, count,
+            ink.a * half + ink.c * fy + ink.e,
+            ink.b * half + ink.d * fy + ink.f,
+            ink.a, ink.b, ink.nearest, ink.color >> 24);
+        return;
+    }
+    if ink.stops.len == 0 {
+        for (i32 i = 0; i < count; i++) { row[i] = ink.color; }
+        return;
+    }
+    if ink.radial && ramp != null {
+        let fx = (x as <f32>) + half;
+        let fy = (y as <f32>) + half;
+        f32 u = ink.a * fx + ink.c * fy + ink.e - ink.fx;
+        f32 v = ink.b * fx + ink.d * fy + ink.f - ink.fy;
+        let du = ink.a;
+        let dv = ink.b;
+        let spread = ink.spread;
+        if ink.fx == 0 && ink.fy == 0 && ink.fr == 0 {
+            if dv == 0 {
+                let v2 = v * v;
+                if spread == 0 {
+                    for (i32 i = 0; i < count; i++) {
+                        let d2 = u * u + v2;
+                        if d2 >= 1 { row[i] = ramp[512]; }
+                        else { row[i] = ramp[(__builtin_sqrtf(d2) * 512 + half) as <i32>]; }
+                        u += du;
+                    }
+                    return;
+                }
+                for (i32 i = 0; i < count; i++) {
+                    row[i] = roman_ramp_lookup(ramp, __builtin_sqrtf(u * u + v2), spread);
+                    u += du;
+                }
+                return;
+            }
+            for (i32 i = 0; i < count; i++) {
+                row[i] = roman_ramp_lookup(ramp, __builtin_sqrtf(u * u + v * v), spread);
+                u += du; v += dv;
+            }
+            return;
+        }
+        f32 dr = 1 - ink.fr;
+        let a = ink.fx * ink.fx + ink.fy * ink.fy - dr * dr;
+        f32 eps = -0.00001;
+        if ink.fr >= 0 && ink.fr < 1 && a < eps {
+            let inv_a = 1 / a;
+            let fr2 = ink.fr * ink.fr;
+            f32 b = u * ink.fx + v * ink.fy - ink.fr * dr;
+            let db = du * ink.fx + dv * ink.fy;
+            if spread == 0 {
+                if dv == 0 {
+                    let v2_fr2 = v * v - fr2;
+                    for (i32 i = 0; i < count; i++) {
+                        let c = u * u + v2_fr2;
+                        let det = b * b - a * c;
+                        let t = (-b - __builtin_sqrtf(det > 0 ? det : 0)) * inv_a;
+                        let ct = t <= 0 ? 0 : (t >= 1 ? 1 : t);
+                        row[i] = ramp[(ct * 512 + half) as <i32>];
+                        u += du; b += db;
+                    }
+                    return;
+                }
+                for (i32 i = 0; i < count; i++) {
+                    let c = u * u + v * v - fr2;
+                    let det = b * b - a * c;
+                    let t = (-b - __builtin_sqrtf(det > 0 ? det : 0)) * inv_a;
+                    let ct = t <= 0 ? 0 : (t >= 1 ? 1 : t);
+                    row[i] = ramp[(ct * 512 + half) as <i32>];
+                    u += du; v += dv; b += db;
+                }
+                return;
+            }
+            for (i32 i = 0; i < count; i++) {
+                let c = u * u + v * v - fr2;
+                let det = b * b - a * c;
+                let t = (-b - __builtin_sqrtf(det > 0 ? det : 0)) * inv_a;
+                row[i] = roman_ramp_lookup(ramp, t, spread);
+                u += du; v += dv; b += db;
+            }
+            return;
+        }
+    }
+    if !ink.radial && ramp != null &&
+       !(ink.spread == 0 && ink.stops.len == 2 && ink.stops[0].offset == 0 && ink.stops[1].offset == 1) {
+        let t_base = ink.a * half + ink.c * ((y as <f32>) + half) + ink.e;
+        let dt = ink.a;
+        if t_base >= -16384 && t_base <= 16384 && dt >= -4096 && dt <= 4096 {
+            f64 scale = 16777216.0;
+            f64 half_d = 0.5;
+            let tb = (t_base as <f64>) * scale;
+            let ds = (dt as <f64>) * scale;
+            let tq0 = (tb + (tb >= 0.0 ? half_d : -half_d)) as <i64>;
+            let dtq = (ds + (ds >= 0.0 ? half_d : -half_d)) as <i64>;
+            i64 tq = tq0 + (x as <i64>) * dtq;
+            if ink.spread == 0 {
+                for (i32 i = 0; i < count; i++) {
+                    let c = tq < 0 ? 0 : (tq > 16777216 ? 16777216 : tq);
+                    row[i] = ramp[((c + 16384) >> 15) as <i32>];
+                    tq += dtq;
+                }
+                return;
+            }
+            if ink.spread == 2 {
+                for (i32 i = 0; i < count; i++) {
+                    let f = tq & 16777215;
+                    row[i] = ramp[((f + 16384) >> 15) as <i32>];
+                    tq += dtq;
+                }
+                return;
+            }
+            for (i32 i = 0; i < count; i++) {
+                let f = tq & 16777215;
+                let u = ((tq >> 24) & 1) != 0 ? 16777216 - f : f;
+                row[i] = ramp[((u + 16384) >> 15) as <i32>];
+                tq += dtq;
+            }
+            return;
+        }
+    }
+    roman_sample_strip(ink, row, x, y, count);
+}
+
 // A horizontal gradient is invariant along Y, even on a clipped tile.
 pub fn roman_sample_strip(RomanInk ink, u32* row, i32 x, i32 y, i32 count) {
     f32 half = 0.5;

@@ -113,9 +113,15 @@ pub struct RomanPath {
         if ku > k { k = ku; }
         if kv > k { k = kv; }
         i32 n = 1;
-        while n < 8192 && (n*n) as <f32> < 12*k { n *= 2; }
+        if 8*k > 1 {
+            f32 root = __builtin_sqrtf(8*k);
+            n = root as <i32>;
+            if (n*n) as <f32> < 8*k { n++; }
+            if n > 8192 { n = 8192; }
+        }
+        let inv_n = 1 / (n as <f32>);
         for (i32 i = 1; i < n; i++) {
-            let t = (i as <f32>)/(n as <f32>);
+            let t = (i as <f32>) * inv_n;
             f32 s = 1-t;
             self.line_to(s*s*s*x0 + 3*s*t*(s*a+t*c) + t*t*t*x,
                          s*s*s*y0 + 3*s*t*(s*b+t*d) + t*t*t*y);

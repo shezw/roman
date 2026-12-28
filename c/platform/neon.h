@@ -521,3 +521,148 @@ bool roman_filter(uint8_t *p,uint8_t *tmp,size_t w,size_t h,size_t channels,size
     return true;
 #endif
 }
+
+static inline uint16x4_t neon_bilerp_lane(const uint32_t *r0,const uint32_t *r1,
+                                          int16x4_t vfx,int lane,
+                                          uint8x8_t v_fy8,uint8x8_t v_ify8)
+{
+    uint16x8_t v=vmlal_u8(vmull_u8(vld1_u8((const uint8_t *)r0),v_ify8),
+                          vld1_u8((const uint8_t *)r1),v_fy8);
+    int16x4_t lo=vreinterpret_s16_u16(vget_low_u16(v));
+    int16x4_t hi=vreinterpret_s16_u16(vget_high_u16(v));
+    int32x4_t base=vshll_n_s16(lo,7);
+    int16x4_t diff=vsub_s16(hi,lo);
+    int32x4_t h;
+    if(lane==0)h=vmlal_lane_s16(base,diff,vfx,0);
+    else if(lane==1)h=vmlal_lane_s16(base,diff,vfx,1);
+    else if(lane==2)h=vmlal_lane_s16(base,diff,vfx,2);
+    else h=vmlal_lane_s16(base,diff,vfx,3);
+    return vreinterpret_u16_s16(vshrn_n_s32(h,14));
+}
+
+static inline uint16x4_t neon_bilerp_h_lane(const uint32_t *r0,int16x4_t vfx,int lane)
+{
+    uint16x8_t ab=vmovl_u8(vld1_u8((const uint8_t *)r0));
+    int16x4_t lo=vreinterpret_s16_u16(vget_low_u16(ab));
+    int16x4_t hi=vreinterpret_s16_u16(vget_high_u16(ab));
+    int16x4_t base=vshl_n_s16(lo,7);
+    int16x4_t diff=vsub_s16(hi,lo);
+    int16x4_t h;
+    if(lane==0)h=vmla_lane_s16(base,diff,vfx,0);
+    else if(lane==1)h=vmla_lane_s16(base,diff,vfx,1);
+    else if(lane==2)h=vmla_lane_s16(base,diff,vfx,2);
+    else h=vmla_lane_s16(base,diff,vfx,3);
+    return vreinterpret_u16_s16(vshr_n_s16(h,7));
+}
+
+static inline void neon_over4_px(uint32_t *dst,uint8x8_t s01,uint8x8_t s23,uint8x8_t a_idx,uint8_t opacity)
+{
+    if(opacity<255u){
+        uint8x8_t op=vdup_n_u8(opacity);
+        s01=scaled(s01,op);
+        s23=scaled(s23,op);
+    }
+    uint8x8_t a01=vtbl1_u8(s01,a_idx);
+    uint8x8_t a23=vtbl1_u8(s23,a_idx);
+    uint8x16_t d=vld1q_u8((const uint8_t *)dst);
+    uint8x8_t r01=vadd_u8(s01,scaled(vget_low_u8(d),vmvn_u8(a01)));
+    uint8x8_t r23=vadd_u8(s23,scaled(vget_high_u8(d),vmvn_u8(a23)));
+    vst1q_u8((uint8_t *)dst,vcombine_u8(r01,r23));
+}
+
+/* Fused NEON bilinear horizontal sampler + Porter-Duff OVER (exact Q24 coords).
+ * Keeps fx in NEON lanes and uses vmull_u8/vmlal_u8 + signed-diff vmlal_lane_s16. */
+static void neon_blend_scaled_row(uint32_t *dst,const uint32_t *src,int32_t sw,int32_t sh,
+                                  size_t sstride,int32_t count,int64_t uq,int64_t duq,int64_t vq,
+                                  uint8_t opacity)
+{
+    int64_t max_u=((int64_t)(sw-1))<<24;
+    int64_t max_v=((int64_t)(sh-1))<<24;
+    int64_t cv=vq<0?0:(vq>max_v?max_v:vq);
+    size_t iy=(size_t)(cv>>24);
+    uint16_t fy=(uint16_t)((cv>>17)&127);
+    uint8x8_t v_fy8=vdup_n_u8((uint8_t)fy), v_ify8=vdup_n_u8((uint8_t)(128u-fy));
+    const uint32_t *row0=src+iy*sstride;
+    const uint32_t *row1=src+(fy?iy+1:iy)*sstride;
+    static const uint8_t a_tbl[8]={3,3,3,3,7,7,7,7};
+    uint8x8_t a_idx=vld1_u8(a_tbl);
+    int32_t i=0;
+    if(duq>0){
+        while(i<count && uq<0){
+            uint32_t p=fy?roman_bilinear(row0[0],row0[0],row1[0],row1[0],0,fy):row0[0];
+            if(opacity<255u)p=roman_scale(p,opacity);
+            if(p){uint32_t inv=255u-(p>>24); dst[i]=inv?p+roman_scale(dst[i],inv):p;}
+            i++; uq+=duq;
+        }
+        int64_t limit=max_u-3*duq;
+        if(sw<=255 && uq>=0 && uq<limit && duq<(1LL<<31)){
+            uint32_t u32=(uint32_t)uq, du32=(uint32_t)duq, lim32=(uint32_t)limit;
+            uint32_t u_init[4]={u32,u32+du32,u32+2*du32,u32+3*du32};
+            uint32x4_t vu=vld1q_u32(u_init), vdu4=vdupq_n_u32(4*du32), vmask=vdupq_n_u32(127);
+            if(!fy){
+                while(i+4<=count && u32<lim32){
+                    size_t x0=u32>>24; u32+=du32;
+                    size_t x1=u32>>24; u32+=du32;
+                    size_t x2=u32>>24; u32+=du32;
+                    size_t x3=u32>>24; u32+=du32;
+                    int16x4_t vfx=vreinterpret_s16_u16(vmovn_u32(vandq_u32(vshrq_n_u32(vu,17),vmask)));
+                    vu=vaddq_u32(vu,vdu4);
+                    uint16x4_t p0=neon_bilerp_h_lane(row0+x0,vfx,0);
+                    uint16x4_t p1=neon_bilerp_h_lane(row0+x1,vfx,1);
+                    uint16x4_t p2=neon_bilerp_h_lane(row0+x2,vfx,2);
+                    uint16x4_t p3=neon_bilerp_h_lane(row0+x3,vfx,3);
+                    neon_over4_px(dst+i,vmovn_u16(vcombine_u16(p0,p1)),vmovn_u16(vcombine_u16(p2,p3)),a_idx,opacity);
+                    i+=4;
+                }
+            }else{
+                while(i+4<=count && u32<lim32){
+                    size_t x0=u32>>24; u32+=du32;
+                    size_t x1=u32>>24; u32+=du32;
+                    size_t x2=u32>>24; u32+=du32;
+                    size_t x3=u32>>24; u32+=du32;
+#if !defined(__aarch64__)
+                    __builtin_prefetch(row0+x3+8,0,0);
+                    __builtin_prefetch(row1+x3+8,0,0);
+                    __builtin_prefetch(dst+i+16,1,0);
+#endif
+                    int16x4_t vfx=vreinterpret_s16_u16(vmovn_u32(vandq_u32(vshrq_n_u32(vu,17),vmask)));
+                    vu=vaddq_u32(vu,vdu4);
+                    uint16x4_t p0=neon_bilerp_lane(row0+x0,row1+x0,vfx,0,v_fy8,v_ify8);
+                    uint16x4_t p1=neon_bilerp_lane(row0+x1,row1+x1,vfx,1,v_fy8,v_ify8);
+                    uint16x4_t p2=neon_bilerp_lane(row0+x2,row1+x2,vfx,2,v_fy8,v_ify8);
+                    uint16x4_t p3=neon_bilerp_lane(row0+x3,row1+x3,vfx,3,v_fy8,v_ify8);
+                    neon_over4_px(dst+i,vmovn_u16(vcombine_u16(p0,p1)),vmovn_u16(vcombine_u16(p2,p3)),a_idx,opacity);
+                    i+=4;
+                }
+            }
+            uq=(int64_t)u32;
+        }else if(uq>=0 && uq<limit){
+            uint32_t f_init[4]={(uint32_t)uq,(uint32_t)(uq+duq),(uint32_t)(uq+2*duq),(uint32_t)(uq+3*duq)};
+            uint32x4_t vu=vld1q_u32(f_init), vdu4=vdupq_n_u32((uint32_t)(4*duq)), vmask=vdupq_n_u32(127);
+            while(i+4<=count && uq<limit){
+                size_t x0=(size_t)(uq>>24); uq+=duq;
+                size_t x1=(size_t)(uq>>24); uq+=duq;
+                size_t x2=(size_t)(uq>>24); uq+=duq;
+                size_t x3=(size_t)(uq>>24); uq+=duq;
+                int16x4_t vfx=vreinterpret_s16_u16(vmovn_u32(vandq_u32(vshrq_n_u32(vu,17),vmask)));
+                vu=vaddq_u32(vu,vdu4);
+                uint16x4_t p0=fy?neon_bilerp_lane(row0+x0,row1+x0,vfx,0,v_fy8,v_ify8):neon_bilerp_h_lane(row0+x0,vfx,0);
+                uint16x4_t p1=fy?neon_bilerp_lane(row0+x1,row1+x1,vfx,1,v_fy8,v_ify8):neon_bilerp_h_lane(row0+x1,vfx,1);
+                uint16x4_t p2=fy?neon_bilerp_lane(row0+x2,row1+x2,vfx,2,v_fy8,v_ify8):neon_bilerp_h_lane(row0+x2,vfx,2);
+                uint16x4_t p3=fy?neon_bilerp_lane(row0+x3,row1+x3,vfx,3,v_fy8,v_ify8):neon_bilerp_h_lane(row0+x3,vfx,3);
+                neon_over4_px(dst+i,vmovn_u16(vcombine_u16(p0,p1)),vmovn_u16(vcombine_u16(p2,p3)),a_idx,opacity);
+                i+=4;
+            }
+        }
+    }
+    for(;i<count;i++){
+        int64_t cu=uq<0?0:(uq>max_u?max_u:uq);
+        size_t ix=(size_t)(cu>>24);
+        uint32_t fx=(uint32_t)((cu>>17)&127);
+        size_t ix1=fx?ix+1:ix;
+        uint32_t p=roman_bilinear(row0[ix],row0[ix1],row1[ix],row1[ix1],fx,fy);
+        if(opacity<255u)p=roman_scale(p,opacity);
+        if(p){uint32_t inv=255u-(p>>24); dst[i]=inv?p+roman_scale(dst[i],inv):p;}
+        uq+=duq;
+    }
+}

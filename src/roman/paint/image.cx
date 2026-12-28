@@ -51,6 +51,146 @@ pub struct RomanImage {
         return roman_bilinear(self.pixels[a+l],self.pixels[a+r],self.pixels[b+l],self.pixels[b+r],u.weight,v.weight);
     }
 
+    // Core Q24 fixed-point affine row sampler (zero float ops per pixel).
+    fn sample_q24(u32* out, i32 count, i64 uq_in, i64 vq_in, i64 duq, i64 dvq, bool nearest, u32 opacity) {
+        if !self.valid() || count <= 0 { return; }
+        if opacity == 0u {
+            for (i32 i = 0; i < count; i++) { out[i] = 0u; }
+            return;
+        }
+        let max_u = ((self.width - 1) as <i64>) << 24;
+        let max_v = ((self.height - 1) as <i64>) << 24;
+        i64 uq = uq_in;
+        i64 vq = vq_in;
+        if nearest {
+            for (i32 i = 0; i < count; i++) {
+                let cu = uq < 0 ? 0 : (uq > max_u ? max_u : uq);
+                let cv = vq < 0 ? 0 : (vq > max_v ? max_v : vq);
+                let p = self.pixels[((cv >> 24) as <usize>) * self.stride + ((cu >> 24) as <usize>)];
+                out[i] = opacity == 255u ? p : roman_scale(p, opacity);
+                uq += duq; vq += dvq;
+            }
+            return;
+        }
+        if dvq == 0 {
+            let cv = vq < 0 ? 0 : (vq > max_v ? max_v : vq);
+            let iy = (cv >> 24) as <usize>;
+            let fy = ((cv >> 17) & 127) as <u32>;
+            let row0 = &self.pixels[iy * self.stride];
+            let row1 = &self.pixels[(fy == 0u ? iy : iy + 1) * self.stride];
+            if fy == 0u {
+                for (i32 i = 0; i < count; i++) {
+                    let cu = uq < 0 ? 0 : (uq > max_u ? max_u : uq);
+                    let ix = (cu >> 24) as <usize>;
+                    let fx = ((cu >> 17) & 127) as <u32>;
+                    u32 p = row0[ix];
+                    if fx != 0u {
+                        let m = 0x00ff00ffu;
+                        let ifx = 128u - fx;
+                        let q = row0[ix + 1];
+                        let lo = (((p & m) * ifx + (q & m) * fx) >> 7) & m;
+                        let hi = ((((p >> 8) & m) * ifx + ((q >> 8) & m) * fx) >> 7) & m;
+                        p = lo | (hi << 8);
+                    }
+                    out[i] = opacity == 255u ? p : roman_scale(p, opacity);
+                    uq += duq;
+                }
+                return;
+            }
+            for (i32 i = 0; i < count; i++) {
+                let cu = uq < 0 ? 0 : (uq > max_u ? max_u : uq);
+                let ix = (cu >> 24) as <usize>;
+                let fx = ((cu >> 17) & 127) as <u32>;
+                let ix1 = fx == 0u ? ix : ix + 1;
+                let p = roman_bilinear(row0[ix], row0[ix1], row1[ix], row1[ix1], fx, fy);
+                out[i] = opacity == 255u ? p : roman_scale(p, opacity);
+                uq += duq;
+            }
+            return;
+        }
+        for (i32 i = 0; i < count; i++) {
+            let cu = uq < 0 ? 0 : (uq > max_u ? max_u : uq);
+            let cv = vq < 0 ? 0 : (vq > max_v ? max_v : vq);
+            let ix = (cu >> 24) as <usize>;
+            let iy = (cv >> 24) as <usize>;
+            let fx = ((cu >> 17) & 127) as <u32>;
+            let fy = ((cv >> 17) & 127) as <u32>;
+            let ix1 = fx == 0u ? ix : ix + 1;
+            let r0 = iy * self.stride;
+            let r1 = (fy == 0u ? iy : iy + 1) * self.stride;
+            let p = roman_bilinear(self.pixels[r0 + ix], self.pixels[r0 + ix1],
+                                   self.pixels[r1 + ix], self.pixels[r1 + ix1], fx, fy);
+            out[i] = opacity == 255u ? p : roman_scale(p, opacity);
+            uq += duq; vq += dvq;
+        }
+    }
+
+    // Tile-invariant Q24 affine row sampling anchored at x_anchor=0 (u_base, v_base at x=0).
+    fn sample_affine_at(u32* out, i32 x, i32 count, f32 u_base, f32 v_base, f32 du, f32 dv,
+                        bool nearest, u32 opacity) {
+        if !self.valid() || count <= 0 { return; }
+        f64 half = 0.5;
+        f64 scale = 16777216.0;
+        let su_f = (u_base as <f64>) - (nearest ? 0.0 : half);
+        let sv_f = (v_base as <f64>) - (nearest ? 0.0 : half);
+        let du_f = du as <f64>;
+        let dv_f = dv as <f64>;
+        if su_f >= -1048576.0 && su_f <= 1048576.0 && sv_f >= -1048576.0 && sv_f <= 1048576.0 &&
+           du_f >= -16384.0 && du_f <= 16384.0 && dv_f >= -16384.0 && dv_f <= 16384.0 {
+            let u0s = su_f * scale;
+            let v0s = sv_f * scale;
+            let dus = du_f * scale;
+            let dvs = dv_f * scale;
+            let uq0 = (u0s + (u0s >= 0.0 ? half : -half)) as <i64>;
+            let vq0 = (v0s + (v0s >= 0.0 ? half : -half)) as <i64>;
+            let duq = (dus + (dus >= 0.0 ? half : -half)) as <i64>;
+            let dvq = (dvs + (dvs >= 0.0 ? half : -half)) as <i64>;
+            self.sample_q24(out, count, uq0 + (x as <i64>) * duq, vq0 + (x as <i64>) * dvq,
+                            duq, dvq, nearest, opacity);
+            return;
+        }
+        let u0 = u_base + du * (x as <f32>);
+        let v0 = v_base + dv * (x as <f32>);
+        for (i32 i = 0; i < count; i++) {
+            let p = self.sample(u0 + du * (i as <f32>), v0 + dv * (i as <f32>), nearest);
+            out[i] = opacity == 255u ? p : roman_scale(p, opacity);
+        }
+    }
+
+    // Tile-invariant scaled upright row sampling anchored at floor(r_left).
+    fn sample_scaled(u32* out, i32 x, i32 y, i32 count, f32 r_left, f32 r_top, f32 w, f32 h,
+                     bool nearest, u32 opacity) {
+        if !self.valid() || count <= 0 { return; }
+        let sx = (self.width as <f32>) / w;
+        let sy = (self.height as <f32>) / h;
+        i32 x0 = r_left as <i32>;
+        if (x0 as <f32>) > r_left { x0--; }
+        f64 half = 0.5;
+        f64 scale = 16777216.0;
+        let frac_x = ((x0 as <f64>) + half - (r_left as <f64>));
+        let u_base = frac_x * (sx as <f64>) - (nearest ? 0.0 : half);
+        let v_at = (((y as <f64>) + half - (r_top as <f64>)) * (sy as <f64>)) - (nearest ? 0.0 : half);
+        let du_f = sx as <f64>;
+        if u_base >= -1048576.0 && u_base <= 1048576.0 && v_at >= -1048576.0 && v_at <= 1048576.0 &&
+           du_f >= -16384.0 && du_f <= 16384.0 {
+            let u0s = u_base * scale;
+            let v0s = v_at * scale;
+            let dus = du_f * scale;
+            let uq0 = (u0s + (u0s >= 0.0 ? half : -half)) as <i64>;
+            let vq0 = (v0s + (v0s >= 0.0 ? half : -half)) as <i64>;
+            let duq = (dus + (dus >= 0.0 ? half : -half)) as <i64>;
+            self.sample_q24(out, count, uq0 + ((x - x0) as <i64>) * duq, vq0,
+                            duq, 0, nearest, opacity);
+            return;
+        }
+        f32 half_f = 0.5;
+        let v0 = ((y as <f32>) + half_f - r_top) * sy;
+        for (i32 i = 0; i < count; i++) {
+            let p = self.sample((((x + i) as <f32>) + half_f - r_left) * sx, v0, nearest);
+            out[i] = opacity == 255u ? p : roman_scale(p, opacity);
+        }
+    }
+
     // Sampling uses absolute device coordinates. Clipping cannot reset the phase.
     fn row(u32* dst, i32 y, i32 left, i32 right, i32 coverage_y, f32 x, f32 top,
            f32 w, f32 h, bool nearest, u32 opacity) {

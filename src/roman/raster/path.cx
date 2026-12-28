@@ -106,30 +106,773 @@ priv fn stroke_band(RomanPath path, i32 left, i32 right, i32 top, i32 bottom,
     }
 }
 
+priv fn add_fill_delta(i16* delta, i32 a, i32 b) {
+    if a >= b { return; }
+    let pa = a >> 3;
+    let pb = (b - 1) >> 3;
+    if pa == pb {
+        let c = ((b - a) * 4) as <i16>;
+        delta[pa] += c;
+        delta[pa + 1] -= c;
+        return;
+    }
+    let lc = ((8 - (a & 7)) * 4) as <i16>;
+    let rc = ((((b - 1) & 7) + 1) * 4) as <i16>;
+    delta[pa] += lc;
+    delta[pa + 1] += 32 - lc;
+    delta[pb] += rc - 32;
+    delta[pb + 1] -= rc;
+}
+
+priv fn emit_delta_strip(u32* row, i32 sx, i32 y, i32 ox, i32 min_p, i32 max_p,
+                         i16* delta, RomanInk ink, u32*? ramp) {
+    if !ink.texture.valid() && ink.stops.len == 0 {
+        let color = ink.color;
+        if color == 0u {
+            for (i32 p = min_p; p <= max_p + 1; p++) { delta[p] = 0; }
+            return;
+        }
+        i32 s = 0;
+        i32 p = min_p;
+        while p <= max_p {
+            s += delta[p] as <i32>;
+            delta[p] = 0;
+            if s <= 0 { p++; continue; }
+            if s == 256 {
+                i32 j = p + 1;
+                while j <= max_p && delta[j] == 0 { j++; }
+                roman_span(row, sx + p - ox, sx + j - ox, color, 256);
+                p = j;
+            } else {
+                roman_span(row, sx + p - ox, sx + p - ox + 1, color, s);
+                p++;
+            }
+        }
+        delta[max_p + 1] = 0;
+        return;
+    }
+    i16[256] cov;
+    i32 s = 0;
+    let n = max_p - min_p + 1;
+    for (i32 i = 0; i < n; i++) {
+        s += delta[min_p + i] as <i32>;
+        delta[min_p + i] = 0;
+        cov[i] = s as <i16>;
+    }
+    delta[max_p + 1] = 0;
+    emit_cov_sampled(row, sx + min_p, y, ox, n, &cov[0], ink, ramp);
+}
+
+priv fn emit_cov_solid(u32* row, i32 sx, i32 ox, i32 n, i16* cov, u32 color) {
+    if color == 0u { return; }
+    i32 i = 0;
+    while i < n {
+        let c = cov[i];
+        if c == 0 { i++; continue; }
+        if c == 256 {
+            i32 j = i + 1;
+            while j < n && cov[j] == 256 { j++; }
+            roman_span(row, sx + i - ox, sx + j - ox, color, 256);
+            i = j;
+        } else {
+            roman_span(row, sx + i - ox, sx + i - ox + 1, color, c as <i32>);
+            i++;
+        }
+    }
+}
+
+priv fn emit_cov_sampled(u32* row, i32 sx, i32 y, i32 ox, i32 n, i16* cov,
+                         RomanInk ink, u32*? ramp) {
+    u32[256] colors;
+    i32 i = 0;
+    while i < n {
+        while i < n && cov[i] == 0 { i++; }
+        if i >= n { break; }
+        i32 run_end = i + 1;
+        while run_end < n && cov[run_end] != 0 { run_end++; }
+        roman_sample_strip_ramp(ink, ramp, &colors[0], sx + i, y, run_end - i);
+        i32 k = i;
+        while k < run_end {
+            let c = cov[k];
+            if c == 256 {
+                i32 j = k + 1;
+                while j < run_end && cov[j] == 256 { j++; }
+                roman_over_row(&row[sx + k - ox], &colors[k - i], j - k, 255u);
+                k = j;
+            } else {
+                roman_span(row, sx + k - ox, sx + k - ox + 1, colors[k - i], c as <i32>);
+                k++;
+            }
+        }
+        i = run_end;
+    }
+}
+
+priv fn emit_cov_strip(u32* row, i32 sx, i32 y, i32 ox, i32 n, i16* cov,
+                       RomanInk ink, u32*? ramp) {
+    if !ink.texture.valid() && ink.stops.len == 0 {
+        emit_cov_solid(row, sx, ox, n, cov, ink.color);
+    } else {
+        emit_cov_sampled(row, sx, y, ox, n, cov, ink, ramp);
+    }
+}
+
+priv fn raster_row_fallback(u32* row, RomanPath path, RomanInk ink, u32*? ramp,
+                            i32 left, i32 right, i32 top, i32 bottom,
+                            i32 x_start, i32 x_end, i32 y, i32 ox,
+                            bool even_odd, f32 width, bool flat) {
+    for (i32 x = x_start; x < x_end; x += 32) {
+        i32[32] coverage;
+        for (i32 i = 0; i < 32; i++) { coverage[i] = 0; }
+        let end = (x + 32) * 16 < right ? (x + 32) * 16 : right;
+        if width > 0 {
+            stroke_band(path, left, end, top, bottom, x, y, width / 2, flat, ink.square, &coverage[0]);
+        } else {
+            fill_band(path, left, end, top, bottom, x, y, even_odd, &coverage[0]);
+        }
+        i16[32] cov16;
+        i32 n = 0;
+        while n < 32 && (x + n) * 16 < end {
+            cov16[n] = coverage[n] as <i16>;
+            n++;
+        }
+        emit_cov_strip(row, x, y, ox, n, &cov16[0], ink, ramp);
+    }
+}
+
+// Active-edge sorted-crossing fill for single-operand paths.
+// Computes exact 8x8 subpixel coverage identical to fill_band using O(1) span deltas.
+priv fn raster_fill_fast(u32[] pixels, usize stride, RomanPath path, RomanInk ink, u32*? ramp,
+                         i32 left, i32 right, i32 top, i32 bottom,
+                         i32 x_start, i32 x_end, i32 y_start, i32 y_end,
+                         i32 ox, i32 oy, bool odd) {
+    f32 half = 0.5;
+    f32 inv16 = 0.0625;
+    u16[128] act_idx;
+    f32[128] act_slope;
+    i16[128] edge_y0;
+    i16[128] edge_y1;
+    i32[128] xs;
+    i16[257] delta;
+    bool cached = path.count <= 128 && y_start >= -30000 && y_end <= 30000;
+    if cached {
+        for (usize i = 0; i < path.count; i++) {
+            let e = path.edges[i];
+            if e.y == e.v {
+                act_slope[i] = 0;
+                edge_y0[i] = 32767;
+                edge_y1[i] = -32768;
+                continue;
+            }
+            act_slope[i] = (e.u - e.x) / (e.v - e.y);
+            let ey0 = e.y < e.v ? e.y : e.v;
+            let ey1 = e.y < e.v ? e.v : e.y;
+            i32 r0 = ey0 as <i32>;
+            if (r0 as <f32>) > ey0 { r0--; }
+            i32 r1 = ey1 as <i32>;
+            if (r1 as <f32>) > ey1 { r1--; }
+            if r0 < -32000 { r0 = -32000; }
+            if r1 > 32000 { r1 = 32000; }
+            edge_y0[i] = r0 as <i16>;
+            edge_y1[i] = r1 as <i16>;
+        }
+    }
+    for (i32 y = y_start; y < y_end; y++) {
+        i32 sy0 = 1;
+        while sy0 < 16 && y * 16 + sy0 < top { sy0 += 2; }
+        i32 sy1 = 15;
+        while sy1 >= sy0 && y * 16 + sy1 >= bottom { sy1 -= 2; }
+        if sy0 > sy1 { continue; }
+        let yf0 = ((y * 16 + sy0) as <f32>) * inv16;
+        let yf1 = ((y * 16 + sy1) as <f32>) * inv16;
+        i32 act_n = 0;
+        bool overflow = false;
+        if cached {
+            let yi = y as <i16>;
+            for (usize i = 0; i < path.count; i++) {
+                if yi < edge_y0[i] || yi > edge_y1[i] { continue; }
+                act_idx[act_n] = i as <u16>;
+                act_n++;
+            }
+        } else {
+            for (usize i = 0; i < path.count; i++) {
+                let e = path.edges[i];
+                if e.y == e.v { continue; }
+                let ey0 = e.y < e.v ? e.y : e.v;
+                let ey1 = e.y < e.v ? e.v : e.y;
+                if ey0 > yf1 || ey1 <= yf0 { continue; }
+                if act_n >= 128 { overflow = true; break; }
+                act_idx[act_n] = i as <u16>;
+                act_slope[act_n] = (e.u - e.x) / (e.v - e.y);
+                act_n++;
+            }
+        }
+        if act_n == 0 { continue; }
+        u32* row = &pixels[((y - oy) as <usize>) * stride];
+        if overflow {
+            raster_row_fallback(row, path, ink, ramp, left, right, top, bottom,
+                                x_start, x_end, y, ox, odd, 0, false);
+            continue;
+        }
+        for (i32 sx = x_start; sx < x_end; sx += 256) {
+            let strip_end = sx + 256 < x_end ? sx + 256 : x_end;
+            let strip_right = strip_end * 16 < right ? strip_end * 16 : right;
+            let sub_end = (strip_right - sx * 16) / 2;
+            let sub_start = left > sx * 16 ? (left - sx * 16) / 2 : 0;
+            if sub_start >= sub_end { continue; }
+            let n = strip_end - sx;
+            i32 min_p = n;
+            i32 max_p = -1;
+            for (i32 sy = sy0; sy <= sy1; sy += 2) {
+                let ry = ((y * 16 + sy) as <f32>) * inv16;
+                i32 init_w = 0;
+                i32 m = 0;
+                for (i32 a = 0; a < act_n; a++) {
+                    let ei = act_idx[a] as <usize>;
+                    let e = path.edges[ei];
+                    if (e.y <= ry) == (e.v <= ry) { continue; }
+                    let slope = cached ? act_slope[ei] : act_slope[a];
+                    let at = e.x + (ry - e.y) * slope;
+                    let col = (at - (sx as <f32>)) * 8;
+                    if col > (sub_end as <f32>) { continue; }
+                    i32 idx = 0;
+                    if col > half {
+                        idx = col as <i32>;
+                        if col - (idx as <f32>) > half { idx++; }
+                    }
+                    if idx >= sub_end { continue; }
+                    if idx == 0 {
+                        if e.y < e.v { init_w++; } else { init_w--; }
+                    } else {
+                        let key = (idx << 1) | (e.y < e.v ? 1 : 0);
+                        i32 ins = m;
+                        while ins > 0 && xs[ins - 1] > key {
+                            xs[ins] = xs[ins - 1];
+                            ins--;
+                        }
+                        xs[ins] = key;
+                        m++;
+                    }
+                }
+                i32 w = init_w;
+                i32 prev = 0;
+                i32 j = 0;
+                while j < m {
+                    let pos = xs[j] >> 1;
+                    if odd ? (w & 1) != 0 : w != 0 {
+                        let a0 = prev > sub_start ? prev : sub_start;
+                        let b0 = pos < sub_end ? pos : sub_end;
+                        if a0 < b0 {
+                            add_fill_delta(&delta[0], a0, b0);
+                            let pa = a0 >> 3;
+                            let pb = (b0 - 1) >> 3;
+                            if pa < min_p { min_p = pa; }
+                            if pb > max_p { max_p = pb; }
+                        }
+                    }
+                    while j < m && (xs[j] >> 1) == pos {
+                        w += (xs[j] & 1) != 0 ? 1 : -1;
+                        j++;
+                    }
+                    prev = pos;
+                }
+                if prev < sub_end && (odd ? (w & 1) != 0 : w != 0) {
+                    let a0 = prev > sub_start ? prev : sub_start;
+                    if a0 < sub_end {
+                        add_fill_delta(&delta[0], a0, sub_end);
+                        let pa = a0 >> 3;
+                        let pb = (sub_end - 1) >> 3;
+                        if pa < min_p { min_p = pa; }
+                        if pb > max_p { max_p = pb; }
+                    }
+                }
+            }
+            if min_p <= max_p {
+                emit_delta_strip(row, sx, y, ox, min_p, max_p, &delta[0], ink, ramp);
+            }
+        }
+    }
+}
+
+priv fn popcount16(u32 m) -> i32 {
+    let x = m - ((m >> 1) & 0x5555u);
+    let y = (x & 0x3333u) + ((x >> 2) & 0x3333u);
+    let z = (y + (y >> 4)) & 0x0f0fu;
+    return ((z + (z >> 8)) & 0x1fu) as <i32>;
+}
+
+priv fn or_stroke_mask(u16* mask, i32 a, i32 b, u32 shift) {
+    let pa = a >> 2;
+    let pb = (b - 1) >> 2;
+    let lm = (0xfu << ((a & 3) as <u32>)) & 0xfu;
+    let rm = 0xfu >> ((3 - ((b - 1) & 3)) as <u32>);
+    if pa == pb {
+        mask[pa] |= ((lm & rm) << shift) as <u16>;
+        return;
+    }
+    mask[pa] |= (lm << shift) as <u16>;
+    let full = (0xfu << shift) as <u16>;
+    for (i32 p = pa + 1; p < pb; p++) { mask[p] |= full; }
+    mask[pb] |= (rm << shift) as <u16>;
+}
+
+priv fn emit_mask_strip(u32* row, i32 sx, i32 y, i32 ox, i32 min_p, i32 max_p,
+                        u16* mask, RomanInk ink, u32*? ramp) {
+    if !ink.texture.valid() && ink.stops.len == 0 {
+        let color = ink.color;
+        if color == 0u {
+            for (i32 p = min_p; p <= max_p; p++) { mask[p] = 0u; }
+            return;
+        }
+        i32 p = min_p;
+        while p <= max_p {
+            let m = mask[p];
+            if m == 0u { p++; continue; }
+            if m == 0xffffu {
+                i32 j = p;
+                while j <= max_p && mask[j] == 0xffffu { mask[j] = 0u; j++; }
+                roman_span(row, sx + p - ox, sx + j - ox, color, 256);
+                p = j;
+            } else {
+                mask[p] = 0u;
+                roman_span(row, sx + p - ox, sx + p - ox + 1, color, popcount16(m as <u32>) * 16);
+                p++;
+            }
+        }
+        return;
+    }
+    i16[256] cov;
+    let n = max_p - min_p + 1;
+    for (i32 i = 0; i < n; i++) {
+        let m = mask[min_p + i];
+        mask[min_p + i] = 0u;
+        cov[i] = m == 0u ? 0 : (m == 0xffffu ? 256 : (popcount16(m as <u32>) * 16) as <i16>);
+    }
+    emit_cov_sampled(row, sx + min_p, y, ox, n, &cov[0], ink, ramp);
+}
+
+// Active-edge bitmask stroker for 4x4 subpixel coverage.
+// Edge-outer loop hoists body equations across all 4 subrows and unions directly into u16 masks.
+priv fn raster_stroke_fast(u32[] pixels, usize stride, RomanPath path, RomanInk ink, u32*? ramp,
+                           i32 left, i32 right, i32 top, i32 bottom,
+                           i32 x_start, i32 x_end, i32 y_start, i32 y_end,
+                           i32 ox, i32 oy, f32 width, bool flat) {
+    f32 half = 0.5;
+    f32 inv16 = 0.0625;
+    f32 eighth = 0.125;
+    f32 qtr = 0.25;
+    f32 sqrt2 = 1.415;
+    f32 big = 1e20;
+    f32 radius = width * half;
+    let r2 = radius * radius;
+    let square = ink.square;
+    let cap_special = flat || square;
+    f32 reach = square ? radius * sqrt2 : radius;
+    u16[128] act_idx;
+    f32[128] act_rL;
+    f32[128] act_inv_dx;
+    f32[128] act_inv_dy;
+    i16[128] edge_y0;
+    i16[128] edge_y1;
+    u16[256] mask;
+    bool cached = path.count <= 128 && y_start >= -30000 && y_end <= 30000;
+    if cached {
+        for (usize i = 0; i < path.count; i++) {
+            let e = path.edges[i];
+            if e.implicit {
+                edge_y0[i] = 32767;
+                edge_y1[i] = -32768;
+                continue;
+            }
+            let dx = e.u - e.x;
+            let dy = e.v - e.y;
+            f32 len = __builtin_sqrtf(dx * dx + dy * dy);
+            act_rL[i] = radius * len;
+            act_inv_dx[i] = dx != 0 ? 1 / dx : 0;
+            act_inv_dy[i] = dy != 0 ? 1 / dy : 0;
+            let ey0 = (e.y < e.v ? e.y : e.v) - reach;
+            let ey1 = (e.y < e.v ? e.v : e.y) + reach;
+            let f_r0 = ey0 + eighth;
+            i32 r0 = f_r0 as <i32>;
+            if (r0 as <f32>) > f_r0 { r0--; }
+            let f_r1 = ey1 - eighth;
+            i32 r1 = f_r1 as <i32>;
+            if (r1 as <f32>) > f_r1 { r1--; }
+            if r0 < -32000 { r0 = -32000; }
+            if r1 > 32000 { r1 = 32000; }
+            edge_y0[i] = r0 as <i16>;
+            edge_y1[i] = r1 as <i16>;
+        }
+    }
+    for (i32 y = y_start; y < y_end; y++) {
+        i32 sy0 = 2;
+        while sy0 < 16 && y * 16 + sy0 < top { sy0 += 4; }
+        i32 sy1 = 14;
+        while sy1 >= sy0 && y * 16 + sy1 >= bottom { sy1 -= 4; }
+        if sy0 > sy1 { continue; }
+        let ry0 = ((y * 16 + sy0) as <f32>) * inv16;
+        let yf0 = ry0 - reach;
+        let yf1 = ((y * 16 + sy1) as <f32>) * inv16 + reach;
+        i32 n_sub = ((sy1 - sy0) >> 2) + 1;
+        i32 act_n = 0;
+        bool overflow = false;
+        if cached {
+            let yi = y as <i16>;
+            for (usize i = 0; i < path.count; i++) {
+                if yi < edge_y0[i] || yi > edge_y1[i] { continue; }
+                act_idx[act_n] = i as <u16>;
+                act_n++;
+            }
+        } else {
+            for (usize i = 0; i < path.count; i++) {
+                let e = path.edges[i];
+                if e.implicit { continue; }
+                let ey0 = e.y < e.v ? e.y : e.v;
+                let ey1 = e.y < e.v ? e.v : e.y;
+                if ey0 > yf1 || ey1 < yf0 { continue; }
+                if act_n >= 128 { overflow = true; break; }
+                let dx = e.u - e.x;
+                let dy = e.v - e.y;
+                f32 len = __builtin_sqrtf(dx * dx + dy * dy);
+                act_idx[act_n] = i as <u16>;
+                act_rL[act_n] = radius * len;
+                act_inv_dx[act_n] = dx != 0 ? 1 / dx : 0;
+                act_inv_dy[act_n] = dy != 0 ? 1 / dy : 0;
+                act_n++;
+            }
+        }
+        if act_n == 0 { continue; }
+        u32* row = &pixels[((y - oy) as <usize>) * stride];
+        if overflow {
+            raster_row_fallback(row, path, ink, ramp, left, right, top, bottom,
+                                x_start, x_end, y, ox, false, width, flat);
+            continue;
+        }
+        for (i32 sx = x_start; sx < x_end; sx += 256) {
+            let strip_end = sx + 256 < x_end ? sx + 256 : x_end;
+            let strip_right = strip_end * 16 < right ? strip_end * 16 : right;
+            let k_min = left > sx * 16 + 2 ? ((left - sx * 16 + 1) >> 2) : 0;
+            let k_max = strip_right > sx * 16 + 2 ? ((strip_right - sx * 16 - 3) >> 2) : -1;
+            if k_min > k_max { continue; }
+            let n = strip_end - sx;
+            i32 min_p = n;
+            i32 max_p = -1;
+            let fk_min = k_min as <f32>;
+            let fk_max = k_max as <f32>;
+            let sx_base = (sx as <f32>) + eighth;
+            let sx_lo = (sx as <f32>) - reach;
+            let sx_hi = (strip_end as <f32>) + reach;
+            for (i32 a = 0; a < act_n; a++) {
+                let ei = act_idx[a] as <usize>;
+                let e = path.edges[ei];
+                let ex0 = e.x < e.u ? e.x : e.u;
+                let ex1 = e.x < e.u ? e.u : e.x;
+                if ex1 < sx_lo || ex0 > sx_hi { continue; }
+                let ci = cached ? ei : (a as <usize>);
+                let dx = e.u - e.x;
+                let dy = e.v - e.y;
+                let d2 = dx * dx + dy * dy;
+                let ey_lo = (e.y < e.v ? e.y : e.v) - reach;
+                let ey_hi = (e.y < e.v ? e.v : e.y) + reach;
+                if d2 == 0 {
+                    if cap_special { continue; }
+                    f32 py = ry0 - e.y;
+                    for (i32 sr = 0; sr < n_sub; sr++) {
+                        let rem = r2 - py * py;
+                        if rem >= 0 {
+                            f32 h = __builtin_sqrtf(rem);
+                            let f0 = (e.x - h - sx_base) * 4;
+                            let f1 = (e.x + h - sx_base) * 4;
+                            if f1 >= fk_min && f0 <= fk_max {
+                                i32 k0 = k_min;
+                                if f0 > fk_min { k0 = f0 as <i32>; if (k0 as <f32>) < f0 { k0++; } }
+                                i32 k1 = k_max;
+                                if f1 < fk_max { k1 = f1 as <i32>; if (k1 as <f32>) > f1 { k1--; } }
+                                if k0 <= k1 {
+                                    or_stroke_mask(&mask[0], k0, k1 + 1, (sr as <u32>) * 4u);
+                                    let pa = k0 >> 2; let pb = k1 >> 2;
+                                    if pa < min_p { min_p = pa; }
+                                    if pb > max_p { max_p = pb; }
+                                }
+                            }
+                        }
+                        py += qtr;
+                    }
+                    continue;
+                }
+                let rL = act_rL[ci];
+                let inv_dx = act_inv_dx[ci];
+                let inv_dy = act_inv_dy[ci];
+                f32 py = ry0 - e.y;
+                f32 ry = ry0;
+                if !cap_special && !e.tail && dx != 0 && dy != 0 {
+                    let ex4 = (e.x - sx_base) * 4;
+                    let s4_dy = 4 * inv_dy;
+                    let s4_dx = 4 * inv_dx;
+                    f32 sc0 = ex4 + (dy > 0 ? py * dx - rL : py * dx + rL) * s4_dy;
+                    f32 sc1 = ex4 + (dy > 0 ? py * dx + rL : py * dx - rL) * s4_dy;
+                    let sdc = dx * inv_dy;
+                    f32 sd0 = ex4 + (dx > 0 ? -py * dy : d2 - py * dy) * s4_dx;
+                    f32 sd1 = ex4 + (dx > 0 ? d2 - py * dy : -py * dy) * s4_dx;
+                    let sdd = -dy * inv_dx;
+                    for (i32 sr = 0; sr < n_sub; sr++) {
+                        if ry >= ey_lo && ry <= ey_hi {
+                            f32 f0 = sc0 > sd0 ? sc0 : sd0;
+                            f32 f1 = sc1 < sd1 ? sc1 : sd1;
+                            bool has = f0 <= f1;
+                            let rem = r2 - py * py;
+                            if rem >= 0 {
+                                f32 h4 = __builtin_sqrtf(rem) * 4;
+                                let w0 = ex4 - h4;
+                                let w1 = ex4 + h4;
+                                if !has { f0 = w0; f1 = w1; has = true; }
+                                else {
+                                    if w0 < f0 { f0 = w0; }
+                                    if w1 > f1 { f1 = w1; }
+                                }
+                            }
+                            if has && f1 >= fk_min && f0 <= fk_max {
+                                i32 k0 = k_min;
+                                if f0 > fk_min { k0 = f0 as <i32>; if (k0 as <f32>) < f0 { k0++; } }
+                                i32 k1 = f1 < fk_max ? (f1 as <i32>) : k_max;
+                                if k0 <= k1 {
+                                    or_stroke_mask(&mask[0], k0, k1 + 1, (sr as <u32>) * 4u);
+                                    let pa = k0 >> 2; let pb = k1 >> 2;
+                                    if pa < min_p { min_p = pa; }
+                                    if pb > max_p { max_p = pb; }
+                                }
+                            }
+                        }
+                        py += qtr; ry += qtr; sc0 += sdc; sc1 += sdc; sd0 += sdd; sd1 += sdd;
+                    }
+                    continue;
+                }
+                let b_min = (e.head == 1 && square) ? -rL : 0;
+                let b_max = (e.tail && square) ? d2 + rL : d2;
+                let do_start_cap = !(e.head == 1 && cap_special);
+                let do_end_cap = e.tail && !cap_special;
+                let clip_start_cap = e.tail && cap_special;
+                let clip_end_cap = e.head == 1 && cap_special;
+                f32 c0 = -big; f32 c1 = big; f32 dc = 0;
+                if dy > 0 {
+                    c0 = (py * dx - rL) * inv_dy;
+                    c1 = (py * dx + rL) * inv_dy;
+                    dc = qtr * dx * inv_dy;
+                } else if dy < 0 {
+                    c0 = (py * dx + rL) * inv_dy;
+                    c1 = (py * dx - rL) * inv_dy;
+                    dc = qtr * dx * inv_dy;
+                }
+                f32 d0 = -big; f32 d1 = big; f32 dd = 0;
+                if dx > 0 {
+                    d0 = (b_min - py * dy) * inv_dx;
+                    d1 = (b_max - py * dy) * inv_dx;
+                    dd = -qtr * dy * inv_dx;
+                } else if dx < 0 {
+                    d0 = (b_max - py * dy) * inv_dx;
+                    d1 = (b_min - py * dy) * inv_dx;
+                    dd = -qtr * dy * inv_dx;
+                }
+                for (i32 sr = 0; sr < n_sub; sr++) {
+                    if ry >= ey_lo && ry <= ey_hi {
+                        bool has = false;
+                        f32 hx0 = 0;
+                        f32 hx1 = 0;
+                        bool ok = true;
+                        if dy == 0 && (py < -radius || py > radius) { ok = false; }
+                        if ok && dx == 0 {
+                            let pd = py * dy;
+                            if pd < b_min || pd > b_max { ok = false; }
+                        }
+                        if ok {
+                            let px0 = c0 > d0 ? c0 : d0;
+                            let px1 = c1 < d1 ? c1 : d1;
+                            if px0 <= px1 {
+                                hx0 = e.x + px0;
+                                hx1 = e.x + px1;
+                                has = true;
+                            }
+                        }
+                        if do_start_cap {
+                            let rem = r2 - py * py;
+                            if rem >= 0 {
+                                f32 h = __builtin_sqrtf(rem);
+                                f32 s0 = -h;
+                                f32 s1 = h;
+                                if clip_start_cap {
+                                    if dx > 0 {
+                                        let lim = (d2 - py * dy) * inv_dx;
+                                        if lim < s1 { s1 = lim; }
+                                    } else if dx < 0 {
+                                        let lim = (d2 - py * dy) * inv_dx;
+                                        if lim > s0 { s0 = lim; }
+                                    } else if py * dy > d2 {
+                                        s1 = s0 - 1;
+                                    }
+                                }
+                                if s0 <= s1 {
+                                    let wx0 = e.x + s0;
+                                    let wx1 = e.x + s1;
+                                    if !has { hx0 = wx0; hx1 = wx1; has = true; }
+                                    else {
+                                        if wx0 < hx0 { hx0 = wx0; }
+                                        if wx1 > hx1 { hx1 = wx1; }
+                                    }
+                                }
+                            }
+                        }
+                        if do_end_cap {
+                            let py1 = ry - e.v;
+                            let rem = r2 - py1 * py1;
+                            if rem >= 0 {
+                                f32 h = __builtin_sqrtf(rem);
+                                f32 s0 = dx - h;
+                                f32 s1 = dx + h;
+                                if clip_end_cap {
+                                    if dx > 0 {
+                                        let lim = (-py * dy) * inv_dx;
+                                        if lim > s0 { s0 = lim; }
+                                    } else if dx < 0 {
+                                        let lim = (-py * dy) * inv_dx;
+                                        if lim < s1 { s1 = lim; }
+                                    } else if py * dy < 0 {
+                                        s1 = s0 - 1;
+                                    }
+                                }
+                                if s0 <= s1 {
+                                    let wx0 = e.x + s0;
+                                    let wx1 = e.x + s1;
+                                    if !has { hx0 = wx0; hx1 = wx1; has = true; }
+                                    else {
+                                        if wx0 < hx0 { hx0 = wx0; }
+                                        if wx1 > hx1 { hx1 = wx1; }
+                                    }
+                                }
+                            }
+                        }
+                        if has {
+                            let f0 = (hx0 - sx_base) * 4;
+                            let f1 = (hx1 - sx_base) * 4;
+                            if f1 >= fk_min && f0 <= fk_max {
+                                i32 k0 = k_min;
+                                if f0 > fk_min { k0 = f0 as <i32>; if (k0 as <f32>) < f0 { k0++; } }
+                                i32 k1 = k_max;
+                                if f1 < fk_max { k1 = f1 as <i32>; if (k1 as <f32>) > f1 { k1--; } }
+                                if k0 <= k1 {
+                                    or_stroke_mask(&mask[0], k0, k1 + 1, (sr as <u32>) * 4u);
+                                    let pa = k0 >> 2; let pb = k1 >> 2;
+                                    if pa < min_p { min_p = pa; }
+                                    if pb > max_p { max_p = pb; }
+                                }
+                            }
+                        }
+                    }
+                    py += qtr;
+                    ry += qtr;
+                    c0 += dc;
+                    c1 += dc;
+                    d0 += dd;
+                    d1 += dd;
+                }
+            }
+            if min_p <= max_p {
+                emit_mask_strip(row, sx, y, ox, min_p, max_p, &mask[0], ink, ramp);
+            }
+        }
+    }
+}
+
+priv fn raster_dispatch(u32[] pixels, usize stride, RomanPath path, RomanInk ink, u32*? ramp,
+                        i32 left, i32 right, i32 top, i32 bottom,
+                        i32 x_start, i32 x_end, i32 y_start, i32 y_end,
+                        i32 ox, i32 oy, bool even_odd, bool multi_op, f32 width, bool flat) {
+    if width > 0 {
+        raster_stroke_fast(pixels, stride, path, ink, ramp, left, right, top, bottom,
+                           x_start, x_end, y_start, y_end, ox, oy, width, flat);
+    } else if !multi_op {
+        let rule = path.edges[0].rule;
+        let odd = rule == 0 ? even_odd : rule == 2;
+        raster_fill_fast(pixels, stride, path, ink, ramp, left, right, top, bottom,
+                         x_start, x_end, y_start, y_end, ox, oy, odd);
+    } else {
+        for (i32 y = y_start; y < y_end; y++) {
+            u32* row = &pixels[((y - oy) as <usize>) * stride];
+            raster_row_fallback(row, path, ink, ramp, left, right, top, bottom,
+                                x_start, x_end, y, ox, even_odd, 0, false);
+        }
+    }
+}
+
+priv fn raster_with_ramp(u32[] pixels, usize stride, RomanPath path, RomanInk ink,
+                         i32 left, i32 right, i32 top, i32 bottom,
+                         i32 x_start, i32 x_end, i32 y_start, i32 y_end,
+                         i32 ox, i32 oy, bool even_odd, bool multi_op, f32 width, bool flat) {
+    u32[513] ramp_buf;
+    u32*? ramp = roman_gradient_ramp(ink, &ramp_buf[0]) ? &ramp_buf[0] : null;
+    raster_dispatch(pixels, stride, path, ink, ramp, left, right, top, bottom,
+                    x_start, x_end, y_start, y_end, ox, oy, even_odd, multi_op, width, flat);
+}
+
 pub fn roman_raster(u32[] pixels, usize stride, RomanBounds clip, RomanPath path, RomanInk ink,
                     i32 ox, i32 oy, bool even_odd, f32 width, bool flat) {
     if path.count == 0 || !path.ready() || !clip.visible() { return; }
-    f32 half = 0.5;
-    let left = clip.left+ox*16;
-    let right = clip.right+ox*16;
-    let top = clip.top+oy*16;
-    let bottom = clip.bottom+oy*16;
-    for (i32 y = top>>4; y*16 < bottom; y++) {
-        u32* row = &pixels[((y-oy) as <usize>)*stride];
-        for (i32 x = left>>4; x*16 < right; x+=32) {
-            i32[32] coverage;
-            for (i32 i = 0; i < 32; i++) { coverage[i]=0; }
-            let end = (x+32)*16 < right ? (x+32)*16 : right;
-            if width > 0 {
-                stroke_band(path,left,end,top,bottom,x,y,width/2,flat,ink.square,&coverage[0]);
-            } else {
-                fill_band(path,left,end,top,bottom,x,y,even_odd,&coverage[0]);
-            }
-            for (i32 i = 0; i < 32 && (x+i)*16 < end; i++) {
-                if coverage[i] == 0 { continue; }
-                let pixel = ink.sample((x+i) as <f32> + half, y as <f32> + half);
-                roman_span(row,x+i-ox,x+i-ox+1,pixel,coverage[i]);
-            }
+    let left = clip.left + ox * 16;
+    let right = clip.right + ox * 16;
+    let top = clip.top + oy * 16;
+    let bottom = clip.bottom + oy * 16;
+    bool has_edge = false;
+    bool multi_op = path.intersection;
+    f32 pmin_x = 0;
+    f32 pmax_x = 0;
+    f32 pmin_y = 0;
+    f32 pmax_y = 0;
+    for (usize i = 0; i < path.count; i++) {
+        let e = path.edges[i];
+        if i > 0 && e.rule != 0 { multi_op = true; }
+        if width > 0 && e.implicit { continue; }
+        let ex0 = e.x < e.u ? e.x : e.u;
+        let ex1 = e.x < e.u ? e.u : e.x;
+        let ey0 = e.y < e.v ? e.y : e.v;
+        let ey1 = e.y < e.v ? e.v : e.y;
+        if !has_edge {
+            pmin_x = ex0; pmax_x = ex1; pmin_y = ey0; pmax_y = ey1;
+            has_edge = true;
+        } else {
+            if ex0 < pmin_x { pmin_x = ex0; }
+            if ex1 > pmax_x { pmax_x = ex1; }
+            if ey0 < pmin_y { pmin_y = ey0; }
+            if ey1 > pmax_y { pmax_y = ey1; }
         }
+    }
+    if !has_edge { return; }
+    if width > 0 {
+        f32 s_fac = 0.708;
+        f32 half = 0.5;
+        f32 qtr = 0.25;
+        f32 pad = (ink.square ? width * s_fac : width * half) + qtr;
+        pmin_x -= pad; pmax_x += pad;
+        pmin_y -= pad; pmax_y += pad;
+    }
+    i32 y_start = top >> 4;
+    i32 y_end = (bottom + 15) >> 4;
+    i32 x_start = left >> 4;
+    i32 x_end = (right + 15) >> 4;
+    i32 py0 = (pmin_y as <i32>) - 1;
+    i32 py1 = (pmax_y as <i32>) + 2;
+    i32 px0 = (pmin_x as <i32>) - 1;
+    i32 px1 = (pmax_x as <i32>) + 2;
+    if py0 > y_start { y_start = py0; }
+    if py1 < y_end { y_end = py1; }
+    if px0 > x_start { x_start = px0; }
+    if px1 < x_end { x_end = px1; }
+    if y_start >= y_end || x_start >= x_end { return; }
+    if !ink.texture.valid() && ink.stops.len >= 2 &&
+       (ink.radial || ink.spread != 0 || ink.stops.len > 2 ||
+        ink.stops[0].offset != 0 || ink.stops[1].offset != 1) {
+        raster_with_ramp(pixels, stride, path, ink, left, right, top, bottom,
+                         x_start, x_end, y_start, y_end, ox, oy, even_odd, multi_op, width, flat);
+    } else {
+        raster_dispatch(pixels, stride, path, ink, null, left, right, top, bottom,
+                        x_start, x_end, y_start, y_end, ox, oy, even_odd, multi_op, width, flat);
     }
 }
