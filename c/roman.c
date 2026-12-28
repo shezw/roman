@@ -111,6 +111,29 @@ static Cx_RomanBox shape_of(const RomanShape *box)
         {box->rx[2],box->ry[2]}, {box->rx[3],box->ry[3]}};
 }
 
+#ifdef ROMAN_NEON
+static void neon_fill_band(uint32_t *pixels, size_t stride, Cx_RomanBounds area, uint32_t src)
+{
+    for (int32_t y = area.top >> 4; y * 16 < area.bottom; y++) {
+        int32_t height = roman_min(y * 16 + 16, area.bottom) - roman_max(y * 16, area.top);
+        uint32_t *row = pixels + (size_t)y * stride;
+        int32_t x = area.left >> 4, end = area.right >> 4;
+        if (x == end) {
+            roman_scalar_span(row, x, x + 1, src, (area.right - area.left) * height);
+            continue;
+        }
+        if (area.left & 15) {
+            roman_scalar_span(row, x, x + 1, src, (16 - (area.left & 15)) * height);
+            x++;
+        }
+        roman_span(row, x, end, src, 16 * height);
+        if (area.right & 15) {
+            roman_scalar_span(row, end, end + 1, src, (area.right & 15) * height);
+        }
+    }
+}
+#endif
+
 void roman_fill_box(RomanTarget dst, RomanWindow clip, const RomanShape *box,
                     const RomanShape *hole, uint32_t argb)
 {
@@ -120,7 +143,40 @@ void roman_fill_box(RomanTarget dst, RomanWindow clip, const RomanShape *box,
     if (hole) {
         Cx_RomanBox inner = shape_of(hole);
         Cx_Roman__border(&view, &shape, &inner, argb);
-    } else Cx_Roman__fill(&view, &shape, argb);
+        return;
+    }
+#ifdef ROMAN_NEON
+    uint32_t src = roman_premultiply(argb);
+    if (!src || !Cx_RomanBounds__visible(&view.bounds)) return;
+    Cx_RomanBounds b = {0}, area = {0};
+    Cx_RomanBounds__set(&b, shape.x, shape.y, shape.width, shape.height);
+    Cx_RomanBounds__crop(&area, &view.bounds, &b);
+    if (!Cx_RomanBounds__visible(&area)) return;
+    Cx_RomanArcs arcs = {0};
+    Cx_RomanArcs__prepare(&arcs, &shape, &b);
+    if (arcs.top == 0 && arcs.bottom == 0) {
+        neon_fill_band(dst.pixels, dst.stride, area, src);
+        return;
+    }
+    /* Split a rounded box into top cap (scalar arcs), straight middle band
+     * (NEON span), and bottom cap (scalar arcs) with identical pixel bounds. */
+    int32_t mid_top = roman_max(area.top, (b.top + arcs.top + 15) & ~15);
+    int32_t mid_bot = roman_min(area.bottom, (b.bottom - arcs.bottom) & ~15);
+    if (mid_top < mid_bot && ((area.right >> 4) - ((area.left + 15) >> 4)) >= 4) {
+        if (area.top < mid_top) {
+            Cx_RomanBounds cap = {area.left, area.top, area.right, mid_top};
+            Cx_RomanArcs__draw(&arcs, view.pixels, view.stride, &cap, &b, src);
+        }
+        Cx_RomanBounds mid = {area.left, mid_top, area.right, mid_bot};
+        neon_fill_band(dst.pixels, dst.stride, mid, src);
+        if (mid_bot < area.bottom) {
+            Cx_RomanBounds cap = {area.left, mid_bot, area.right, area.bottom};
+            Cx_RomanArcs__draw(&arcs, view.pixels, view.stride, &cap, &b, src);
+        }
+        return;
+    }
+#endif
+    Cx_Roman__fill(&view, &shape, argb);
 }
 
 void roman_draw_image(RomanTarget dst, RomanWindow clip, RomanTarget src, RomanWindow r,
@@ -161,13 +217,29 @@ void roman_clear_rect(RomanTarget d, int x, int y, int w, int h, uint32_t argb)
     }
 #ifdef ROMAN_NEON
     uint32x4_t v = vdupq_n_u32(p);
+    if (x == 0 && w == d.stride) {
+        uint32_t *ptr = d.pixels + (size_t)y * d.stride;
+        size_t total = (size_t)h * d.stride, i = 0;
+        for (; i + 16 <= total; i += 16) {
+            vst1q_u32(ptr + i, v);
+            vst1q_u32(ptr + i + 4, v);
+            vst1q_u32(ptr + i + 8, v);
+            vst1q_u32(ptr + i + 12, v);
+        }
+        for (; i + 4 <= total; i += 4) vst1q_u32(ptr + i, v);
+        for (; i < total; i++) ptr[i] = p;
+        return;
+    }
     for (int j = y; j < y+h; j++) {
         uint32_t *row = d.pixels + (size_t)j * d.stride + x;
         int i = 0;
-        for (; i <= w-8; i += 8) {
+        for (; i <= w-16; i += 16) {
             vst1q_u32(row + i, v);
             vst1q_u32(row + i + 4, v);
+            vst1q_u32(row + i + 8, v);
+            vst1q_u32(row + i + 12, v);
         }
+        for (; i <= w-4; i += 4) vst1q_u32(row + i, v);
         for (; i < w; i++) row[i] = p;
     }
 #else

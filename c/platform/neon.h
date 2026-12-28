@@ -5,8 +5,7 @@
 
 static inline uint8x8_t div255(uint16x8_t n)
 {
-    uint16x8_t t=vaddq_u16(n,vdupq_n_u16(128));
-    return vshrn_n_u16(vaddq_u16(t,vshrq_n_u16(t,8)),8);
+    return vraddhn_u16(n,vrshrq_n_u16(n,8));
 }
 static inline uint8x8_t scaled(uint8x8_t v,uint8x8_t a)
 {
@@ -66,6 +65,11 @@ static int blend_masked_copy8(uint32_t *dst,const uint32_t *src,const uint32_t *
 {
     int x=0;
     for(;x<=n-8;x+=8){
+#if !defined(__aarch64__)
+        __builtin_prefetch(src+x+16,0,0);
+        __builtin_prefetch(mask+x+16,0,0);
+        __builtin_prefetch(dst+x+16,1,0);
+#endif
         uint8x8x4_t s=vld4_u8((const uint8_t *)(src+x));
         uint8x8x4_t d=vld4_u8((const uint8_t *)(dst+x));
         uint8x8_t m=vld4_u8((const uint8_t *)(mask+x)).val[3];
@@ -83,6 +87,22 @@ static int blend8(uint32_t *dst,const uint32_t *src,const uint32_t *mask,int n,u
     int x=0;
     if(op==ROMAN_ADD){
         if(!mask && opacity==255){
+            for(;x<=n-16;x+=16){
+#if !defined(__aarch64__)
+                __builtin_prefetch(src+x+32,0,0);
+                __builtin_prefetch(dst+x+32,1,0);
+#endif
+                const uint8_t *sp=(const uint8_t *)(src+x);
+                uint8_t *dp=(uint8_t *)(dst+x);
+                uint8x16_t s0=vld1q_u8(sp),d0=vld1q_u8(dp);
+                uint8x16_t s1=vld1q_u8(sp+16),d1=vld1q_u8(dp+16);
+                uint8x16_t s2=vld1q_u8(sp+32),d2=vld1q_u8(dp+32);
+                uint8x16_t s3=vld1q_u8(sp+48),d3=vld1q_u8(dp+48);
+                vst1q_u8(dp,vqaddq_u8(s0,d0));
+                vst1q_u8(dp+16,vqaddq_u8(s1,d1));
+                vst1q_u8(dp+32,vqaddq_u8(s2,d2));
+                vst1q_u8(dp+48,vqaddq_u8(s3,d3));
+            }
             for(;x<=n-8;x+=8){
                 const uint8_t *sp=(const uint8_t *)(src+x);
                 uint8_t *dp=(uint8_t *)(dst+x);
@@ -101,6 +121,10 @@ static int blend8(uint32_t *dst,const uint32_t *src,const uint32_t *mask,int n,u
     }
     if(op==ROMAN_SCREEN){
         for(;x<=n-8;x+=8){
+#if !defined(__aarch64__)
+            __builtin_prefetch(src+x+16,0,0);
+            __builtin_prefetch(dst+x+16,1,0);
+#endif
             uint8x8x4_t s=load_source(src+x,mask?mask+x:NULL,opacity);
             uint8x8x4_t d=vld4_u8((const uint8_t *)(dst+x));
             for(int k=0;k<4;k++)s.val[k]=vadd_u8(s.val[k],scaled(d.val[k],vmvn_u8(s.val[k])));
@@ -110,6 +134,10 @@ static int blend8(uint32_t *dst,const uint32_t *src,const uint32_t *mask,int n,u
     }
     if(op==ROMAN_IN || op==ROMAN_OUT){
         for(;x<=n-8;x+=8){
+#if !defined(__aarch64__)
+            __builtin_prefetch(src+x+16,0,0);
+            __builtin_prefetch(dst+x+16,1,0);
+#endif
             uint8x8x4_t s=load_source(src+x,mask?mask+x:NULL,opacity);
             uint8x8_t da=vld4_u8((const uint8_t *)(dst+x)).val[3];
             uint8x8_t fs=op==ROMAN_IN?da:vmvn_u8(da);
@@ -120,6 +148,10 @@ static int blend8(uint32_t *dst,const uint32_t *src,const uint32_t *mask,int n,u
     }
     if(op==ROMAN_DST_IN || op==ROMAN_DST_OUT){
         for(;x<=n-8;x+=8){
+#if !defined(__aarch64__)
+            __builtin_prefetch(src+x+16,0,0);
+            __builtin_prefetch(dst+x+16,1,0);
+#endif
             uint8x8_t sa=load_source(src+x,mask?mask+x:NULL,opacity).val[3];
             uint8x8x4_t d=vld4_u8((const uint8_t *)(dst+x));
             uint8x8_t fd=op==ROMAN_DST_IN?sa:vmvn_u8(sa);
@@ -130,6 +162,10 @@ static int blend8(uint32_t *dst,const uint32_t *src,const uint32_t *mask,int n,u
     }
     if(op==ROMAN_DST_OVER){
         for(;x<=n-8;x+=8){
+#if !defined(__aarch64__)
+            __builtin_prefetch(src+x+16,0,0);
+            __builtin_prefetch(dst+x+16,1,0);
+#endif
             uint8x8x4_t s=load_source(src+x,mask?mask+x:NULL,opacity);
             uint8x8x4_t d=vld4_u8((const uint8_t *)(dst+x));
             uint8x8_t inv=vmvn_u8(d.val[3]);
@@ -173,6 +209,10 @@ static int blend8(uint32_t *dst,const uint32_t *src,const uint32_t *mask,int n,u
     }
     const uint8x8_t one=vdup_n_u8(255),zero=vdup_n_u8(0);
     for(;x<=n-8;x+=8){
+#if !defined(__aarch64__)
+        __builtin_prefetch(src+x+16,0,0);
+        __builtin_prefetch(dst+x+16,1,0);
+#endif
         uint8x8x4_t s=load_source(src+x,mask?mask+x:NULL,opacity);
         uint8x8x4_t d=vld4_u8((const uint8_t *)(dst+x));
         uint8x8_t sa=s.val[3],da=d.val[3],fs=one,fd=zero;
@@ -199,6 +239,10 @@ void roman_ink_row(uint32_t *dst,uint8_t *alpha,uint8_t *mask,int32_t count,uint
         uint8x8_t sr=vdup_n_u8((uint8_t)(ink>>16));
         uint8x8_t sa=vdup_n_u8(ia);
         for(;i<=count-8;i+=8){
+#if !defined(__aarch64__)
+            __builtin_prefetch(mask+i+32,0,0);
+            __builtin_prefetch(dst+i+16,1,0);
+#endif
             uint8x8_t m=vld1_u8(mask+i);
             uint8x8x4_t d=vld4_u8((const uint8_t *)(dst+i));
             uint8x8_t a=scaled(sa,m);
@@ -212,24 +256,56 @@ void roman_ink_row(uint32_t *dst,uint8_t *alpha,uint8_t *mask,int32_t count,uint
         if(i<count)roman_scalar_ink_row(dst+i,NULL,mask+i,count-i,argb);
     }else if(alpha){
         if(ia==255){
+            for(;i<=count-32;i+=32){
+#if !defined(__aarch64__)
+                __builtin_prefetch(mask+i+64,0,0);
+                __builtin_prefetch(alpha+i+64,1,0);
+#endif
+                uint8x16_t m0=vld1q_u8(mask+i),d0=vld1q_u8(alpha+i);
+                uint8x16_t m1=vld1q_u8(mask+i+16),d1=vld1q_u8(alpha+i+16);
+                uint8x8_t a0=vget_low_u8(m0),a1=vget_high_u8(m0);
+                uint8x8_t a2=vget_low_u8(m1),a3=vget_high_u8(m1);
+                vst1q_u8(alpha+i,vcombine_u8(
+                    vadd_u8(a0,scaled(vget_low_u8(d0),vmvn_u8(a0))),
+                    vadd_u8(a1,scaled(vget_high_u8(d0),vmvn_u8(a1)))));
+                vst1q_u8(alpha+i+16,vcombine_u8(
+                    vadd_u8(a2,scaled(vget_low_u8(d1),vmvn_u8(a2))),
+                    vadd_u8(a3,scaled(vget_high_u8(d1),vmvn_u8(a3)))));
+            }
             for(;i<=count-16;i+=16){
-                uint8x16_t mq=vld1q_u8(mask+i);
-                uint8x16_t dq=vld1q_u8(alpha+i);
+                uint8x16_t mq=vld1q_u8(mask+i),dq=vld1q_u8(alpha+i);
                 uint8x8_t lo_a=vget_low_u8(mq),hi_a=vget_high_u8(mq);
-                uint8x8_t lo_r=vadd_u8(lo_a,scaled(vget_low_u8(dq),vmvn_u8(lo_a)));
-                uint8x8_t hi_r=vadd_u8(hi_a,scaled(vget_high_u8(dq),vmvn_u8(hi_a)));
-                vst1q_u8(alpha+i,vcombine_u8(lo_r,hi_r));
+                vst1q_u8(alpha+i,vcombine_u8(
+                    vadd_u8(lo_a,scaled(vget_low_u8(dq),vmvn_u8(lo_a))),
+                    vadd_u8(hi_a,scaled(vget_high_u8(dq),vmvn_u8(hi_a)))));
             }
         }else{
             uint8x8_t sa=vdup_n_u8(ia);
+            for(;i<=count-32;i+=32){
+#if !defined(__aarch64__)
+                __builtin_prefetch(mask+i+64,0,0);
+                __builtin_prefetch(alpha+i+64,1,0);
+#endif
+                uint8x16_t m0=vld1q_u8(mask+i),d0=vld1q_u8(alpha+i);
+                uint8x16_t m1=vld1q_u8(mask+i+16),d1=vld1q_u8(alpha+i+16);
+                uint8x8_t a0=scaled(sa,vget_low_u8(m0));
+                uint8x8_t a1=scaled(sa,vget_high_u8(m0));
+                uint8x8_t a2=scaled(sa,vget_low_u8(m1));
+                uint8x8_t a3=scaled(sa,vget_high_u8(m1));
+                vst1q_u8(alpha+i,vcombine_u8(
+                    vadd_u8(a0,scaled(vget_low_u8(d0),vmvn_u8(a0))),
+                    vadd_u8(a1,scaled(vget_high_u8(d0),vmvn_u8(a1)))));
+                vst1q_u8(alpha+i+16,vcombine_u8(
+                    vadd_u8(a2,scaled(vget_low_u8(d1),vmvn_u8(a2))),
+                    vadd_u8(a3,scaled(vget_high_u8(d1),vmvn_u8(a3)))));
+            }
             for(;i<=count-16;i+=16){
-                uint8x16_t mq=vld1q_u8(mask+i);
-                uint8x16_t dq=vld1q_u8(alpha+i);
+                uint8x16_t mq=vld1q_u8(mask+i),dq=vld1q_u8(alpha+i);
                 uint8x8_t lo_a=scaled(sa,vget_low_u8(mq));
                 uint8x8_t hi_a=scaled(sa,vget_high_u8(mq));
-                uint8x8_t lo_r=vadd_u8(lo_a,scaled(vget_low_u8(dq),vmvn_u8(lo_a)));
-                uint8x8_t hi_r=vadd_u8(hi_a,scaled(vget_high_u8(dq),vmvn_u8(hi_a)));
-                vst1q_u8(alpha+i,vcombine_u8(lo_r,hi_r));
+                vst1q_u8(alpha+i,vcombine_u8(
+                    vadd_u8(lo_a,scaled(vget_low_u8(dq),vmvn_u8(lo_a))),
+                    vadd_u8(hi_a,scaled(vget_high_u8(dq),vmvn_u8(hi_a)))));
             }
         }
         if(i<count)roman_scalar_ink_row(NULL,alpha+i,mask+i,count-i,argb);
@@ -266,9 +342,11 @@ void roman_span(uint32_t *row,int32_t begin,int32_t end,uint32_t src,int32_t sam
     int32_t i=0;
     if(!inv){
         uint32x4_t v=vdupq_n_u32(src);
-        for(;i<=n-8;i+=8){
+        for(;i<=n-16;i+=16){
             vst1q_u32(p+i,v);
             vst1q_u32(p+i+4,v);
+            vst1q_u32(p+i+8,v);
+            vst1q_u32(p+i+12,v);
         }
         for(;i<=n-4;i+=4)vst1q_u32(p+i,v);
         for(;i<n;i++)p[i]=src;
@@ -278,6 +356,20 @@ void roman_span(uint32_t *row,int32_t begin,int32_t end,uint32_t src,int32_t sam
      * straight vld1q/vst1q avoids vld4/vst4 de-interleave stalls on Cortex-A7. */
     uint8x16_t src_q=vreinterpretq_u8_u32(vdupq_n_u32(src));
     uint8x8_t inv_v=vdup_n_u8((uint8_t)inv);
+    for(;i<=n-8;i+=8){
+#if !defined(__aarch64__)
+        __builtin_prefetch(p+i+32,1,0);
+#endif
+        uint8_t *dp=(uint8_t *)(p+i);
+        uint8x16_t d0=vld1q_u8(dp);
+        uint8x16_t d1=vld1q_u8(dp+16);
+        uint8x8_t lo0=scaled(vget_low_u8(d0),inv_v);
+        uint8x8_t hi0=scaled(vget_high_u8(d0),inv_v);
+        uint8x8_t lo1=scaled(vget_low_u8(d1),inv_v);
+        uint8x8_t hi1=scaled(vget_high_u8(d1),inv_v);
+        vst1q_u8(dp,vaddq_u8(src_q,vcombine_u8(lo0,hi0)));
+        vst1q_u8(dp+16,vaddq_u8(src_q,vcombine_u8(lo1,hi1)));
+    }
     for(;i<=n-4;i+=4){
         uint8_t *dp=(uint8_t *)(p+i);
         uint8x16_t d=vld1q_u8(dp);

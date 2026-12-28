@@ -71,6 +71,21 @@ static void rows(void)
             assert(!memcmp(a,b,sizeof a));
         }
     }
+    /* Verify split NEON box fill matches scalar Cx_Roman__fill bit-for-bit. */
+    uint32_t ba[48*40],bb[48*40];
+    for(unsigned t=0;t<16;t++){
+        for(size_t i=0;i<48*40;i++)ba[i]=bb[i]=roman_premultiply(next_word());
+        RomanShape box={.bounds={3.25f+(t&3)*0.5f,2.5f+(t&1)*0.25f,44.75f,37.25f},
+                        .rx={t<8?0:7.5f,t<8?0:6.0f,t<8?0:5.5f,t<8?0:8.0f},
+                        .ry={t<8?0:6.5f,t<8?0:7.0f,t<8?0:5.0f,t<8?0:8.5f}};
+        RomanWindow clip={1.5f,1.25f,46.25f,38.75f};
+        uint32_t col=t==0?0xff224466u:next_word();
+        roman_fill_box((RomanTarget){ba,48,40,48},clip,&box,NULL,col);
+        Cx_Roman view=view_of((RomanTarget){bb,48,40,48},clip);
+        Cx_RomanBox shape=shape_of(&box);
+        Cx_Roman__fill(&view,&shape,col);
+        assert(!memcmp(ba,bb,sizeof ba));
+    }
 }
 static void filters(void)
 {
