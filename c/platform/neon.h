@@ -133,6 +133,33 @@ static int blend8(uint32_t *dst,const uint32_t *src,const uint32_t *mask,int n,u
         return x;
     }
     if(op==ROMAN_IN || op==ROMAN_OUT){
+        if(!mask && opacity==255){
+            const bool is_in=op==ROMAN_IN;
+            for(;x<=n-16;x+=16){
+#if !defined(__aarch64__)
+                __builtin_prefetch(src+x+32,0,0);
+                __builtin_prefetch(dst+x+32,1,0);
+#endif
+                uint8x8x4_t s0=vld4_u8((const uint8_t *)(src+x));
+                uint8x8x4_t s1=vld4_u8((const uint8_t *)(src+x+8));
+                uint8x8_t da0=vld4_u8((const uint8_t *)(dst+x)).val[3];
+                uint8x8_t da1=vld4_u8((const uint8_t *)(dst+x+8)).val[3];
+                uint8x8_t f0=is_in?da0:vmvn_u8(da0);
+                uint8x8_t f1=is_in?da1:vmvn_u8(da1);
+                for(int k=0;k<4;k++)s0.val[k]=scaled(s0.val[k],f0);
+                for(int k=0;k<4;k++)s1.val[k]=scaled(s1.val[k],f1);
+                vst4_u8((uint8_t *)(dst+x),s0);
+                vst4_u8((uint8_t *)(dst+x+8),s1);
+            }
+            for(;x<=n-8;x+=8){
+                uint8x8x4_t s=vld4_u8((const uint8_t *)(src+x));
+                uint8x8_t da=vld4_u8((const uint8_t *)(dst+x)).val[3];
+                uint8x8_t fs=is_in?da:vmvn_u8(da);
+                for(int k=0;k<4;k++)s.val[k]=scaled(s.val[k],fs);
+                vst4_u8((uint8_t *)(dst+x),s);
+            }
+            return x;
+        }
         for(;x<=n-8;x+=8){
 #if !defined(__aarch64__)
             __builtin_prefetch(src+x+16,0,0);
@@ -147,6 +174,33 @@ static int blend8(uint32_t *dst,const uint32_t *src,const uint32_t *mask,int n,u
         return x;
     }
     if(op==ROMAN_DST_IN || op==ROMAN_DST_OUT){
+        if(!mask && opacity==255){
+            const bool is_in=op==ROMAN_DST_IN;
+            for(;x<=n-16;x+=16){
+#if !defined(__aarch64__)
+                __builtin_prefetch(src+x+32,0,0);
+                __builtin_prefetch(dst+x+32,1,0);
+#endif
+                uint8x8_t sa0=vld4_u8((const uint8_t *)(src+x)).val[3];
+                uint8x8_t sa1=vld4_u8((const uint8_t *)(src+x+8)).val[3];
+                uint8x8x4_t d0=vld4_u8((const uint8_t *)(dst+x));
+                uint8x8x4_t d1=vld4_u8((const uint8_t *)(dst+x+8));
+                uint8x8_t f0=is_in?sa0:vmvn_u8(sa0);
+                uint8x8_t f1=is_in?sa1:vmvn_u8(sa1);
+                for(int k=0;k<4;k++)d0.val[k]=scaled(d0.val[k],f0);
+                for(int k=0;k<4;k++)d1.val[k]=scaled(d1.val[k],f1);
+                vst4_u8((uint8_t *)(dst+x),d0);
+                vst4_u8((uint8_t *)(dst+x+8),d1);
+            }
+            for(;x<=n-8;x+=8){
+                uint8x8_t sa=vld4_u8((const uint8_t *)(src+x)).val[3];
+                uint8x8x4_t d=vld4_u8((const uint8_t *)(dst+x));
+                uint8x8_t fd=is_in?sa:vmvn_u8(sa);
+                for(int k=0;k<4;k++)d.val[k]=scaled(d.val[k],fd);
+                vst4_u8((uint8_t *)(dst+x),d);
+            }
+            return x;
+        }
         for(;x<=n-8;x+=8){
 #if !defined(__aarch64__)
             __builtin_prefetch(src+x+16,0,0);
@@ -379,6 +433,22 @@ void roman_span(uint32_t *row,int32_t begin,int32_t end,uint32_t src,int32_t sam
     }
     if(i<n)roman_scalar_span(p,i,n,src,256);
 }
+
+#if defined(__aarch64__)
+uint32_t roman_sample4(uint32_t a,uint32_t b,uint32_t c,uint32_t d,float dx,float dy)
+{
+    uint16_t fx=(uint16_t)(dx*256.0f+0.5f), fy=(uint16_t)(dy*256.0f+0.5f);
+    uint16_t ifx=(uint16_t)(256u-fx), ify=(uint16_t)(256u-fy);
+    uint32x2_t p01={a,b}, p23={c,d};
+    uint16x8_t u01=vmovl_u8(vreinterpret_u8_u32(p01));
+    uint16x8_t u23=vmovl_u8(vreinterpret_u8_u32(p23));
+    uint16x4_t top=vmla_n_u16(vmul_n_u16(vget_low_u16(u01),ifx),vget_high_u16(u01),fx);
+    uint16x4_t bot=vmla_n_u16(vmul_n_u16(vget_low_u16(u23),ifx),vget_high_u16(u23),fx);
+    uint32x4_t sum=vmlal_n_u16(vmull_n_u16(top,ify),bot,fy);
+    uint16x4_t out=vrshrn_n_u32(sum,16);
+    return vget_lane_u32(vreinterpret_u32_u8(vmovn_u16(vcombine_u16(out,out))),0);
+}
+#endif
 
 static inline uint32x4_t rgba_lanes(const uint8_t *p)
 {

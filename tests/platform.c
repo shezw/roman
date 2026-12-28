@@ -105,6 +105,13 @@ static void filters(void)
         memset(weights,0,sizeof weights);
     }
     assert(!roman_filter(a,tmp,19,27,4,2,weights));
+#ifdef __aarch64__
+    for(int t=0;t<256;t++){
+        float dx=(float)(t%33)/32.0f, dy=(float)((t*7)%17)/16.0f;
+        uint32_t p0=next_word(), p1=next_word(), p2=next_word(), p3=next_word();
+        assert(roman_sample4(p0,p1,p2,p3,dx,dy)==roman_scalar_sample4(p0,p1,p2,p3,dx,dy));
+    }
+#endif
 }
 #endif
 int main(void)

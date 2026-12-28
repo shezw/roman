@@ -8,6 +8,9 @@
 #define roman_ink_row roman_scalar_ink_row
 #define roman_mask_row roman_scalar_mask_row
 #define roman_span roman_scalar_span
+#ifdef __aarch64__
+#define roman_sample4 roman_scalar_sample4
+#endif
 #endif
 /* On ARMv7 Cortex-A7, Clang's auto-vectorizer widens 64-bit ellipse loops into
  * NEON-to-GPR vmov stalls and bloats Cx_RomanArcs__draw 8.5x. Keep the CX
@@ -28,6 +31,9 @@
 #undef roman_ink_row
 #undef roman_mask_row
 #undef roman_span
+#ifdef __aarch64__
+#undef roman_sample4
+#endif
 #include "platform/neon.h"
 
 void roman_composite_row(uint32_t *dst,uint32_t *src,uint32_t *mask,int32_t count,uint32_t op,

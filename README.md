@@ -60,7 +60,7 @@ flowchart TD
     P --> M["Composite · 混合、遮罩与滤波"]
     B --> M
     M --> X["CX 标量实现"]
-    M --> N["Platform · AArch64 NEON"]
+    M --> N["Platform · AArch64 / ARMv7 NEON"]
     X --> D["调用方的 ARGB32 / A8 缓冲"]
     N --> D
 ```
@@ -73,7 +73,7 @@ flowchart TD
 | 取色 | [Paint](src/roman/paint) 按设备坐标采样。渐变色标用直通 ARGB，先插值再预乘。水平渐变在垂直方向复用同一色带。 |
 | 合成 | [Composite](src/roman/composite) 实现 Porter–Duff、混合、遮罩、矩阵和卷积。 |
 | 场景 | [Scene](src/roman/scene.cx) 管理调用方提供的矩形序列和脏块。Aster 保留自己的场景树，复用 [Tiles](src/roman/scene/tiles.cx) 的遍历算法。 |
-| 平台 | [C 接口](c/roman.c) 在小端 AArch64 上对适用的行和滤波调用 [NEON](c/platform/neon.h)。尾部、其他平台和独立 CX 程序走标量。CMake 可用 `-DROMAN_ENABLE_NEON=OFF` 关掉这组内核。 |
+| 平台 | [C 接口](c/roman.c) 在小端 AArch64 与 ARMv7 上对适用的行和滤波调用 [NEON](c/platform/neon.h)。尾部、其他平台和独立 CX 程序走标量。CMake 可用 `-DROMAN_ENABLE_NEON=OFF` 关掉这组内核。 |
 
 `import roman.scene;` 可单独引入保留式矩形层。提供按绘制顺序排列的 `RomanItem[]`、每个 128 × 64 块一字节的脏标记和不透明底色。首次 `render()` 重绘全部块，`put(index, box, argb)` 标记旧框与新框，下一次 `render()` 按原顺序重画相交项并返回块数。透明色移除该项。跨过未受影响的块时跳过中间区域。[移动与遮挡测试](tests/layers_test.cx)覆盖这一行为。
 
@@ -157,11 +157,11 @@ bash libs/roman/verify.sh
 
 2026-12-28，macOS arm64，cxc2 v0.2，Apple Clang 21.0.0。
 
-- [3 组场景与投影用例](tests/layers_test.cx)覆盖脏块、混合端点、渐变透明度和透明边界。另有 [NEON 对照](tests/platform.c)在 AArch64 上比较 28 种操作、不同尾长和透明度、Q16 卷积及盒式模糊。
+- [3 组场景与投影用例](tests/layers_test.cx)覆盖脏块、混合端点、渐变透明度和透明边界。另有 [NEON 对照](tests/platform.c)在 AArch64 与 ARMv7 上比较 28 种操作、不同尾长和透明度、裁剪盒填充、四点采样、Q16 卷积及盒式模糊。
 - [18 组用例](tests/roman_test.cx)通过，覆盖行尾哨兵、截短缓冲、无效重绑、预乘透明叠加、分数裁剪、极值半径、图像采样、边框、折线、路径绕数、工作区不足、分区接缝、图层混合、A8、滤波、有限图案和虚线相位。
 - [独立参考](tests/reference.cx)逐点判断椭圆并逐通道计算合成。固定种子 512 组，59,904 个有效像素及 13,824 个行尾位置全部匹配。另有 256 组边框用例逐个采样点判断内外轮廓，覆盖非对称圆角、分数裁剪和半透明底色。两种构建的 960 × 540 样图原始输出一致，并通过固定摘要核对。
 - 单卡换色和移动连续 60 帧，局部重绘与整帧重绘逐像素一致。发布版另测 5 批，每批 20,000 次，单次更新 CPU 时间分别为 3.316、2.963、2.913、3.019、2.862 µs，中位数 2.963 µs。包含脏区计算、背景、三个图元及校验采样。未运行 Aster 框架、文字、提交或显示，不能据此推算整页加速。
-- Cortex-M4 硬浮点目标，`-Oz`，单编译单元保留导出辅助函数，关闭类型表和下标检查，使用 `-fno-math-errno` 直接生成硬件开方指令。`.text` 18,402 B，`.rodata` 112 B，`.ARM.exidx` 1,408 B，`.data` 20 B。图案和虚线使用双精度坐标或相位，全量目标文件引用 `floor`、ARM 双精度运算及内存辅助函数。这些库函数的最终体积与板端耗时尚未计入。
+- Cortex-M4 硬浮点目标，`-Oz`，单编译单元保留导出辅助函数，关闭类型表和下标检查，使用 `-fno-math-errno` 直接生成硬件开方指令。`.text` 25,560 B，`.rodata` 112 B，`.ARM.exidx` 1,632 B，`.data` 20 B。图案和虚线使用双精度坐标或相位，全量目标文件引用 `floor`、ARM 双精度运算及内存辅助函数。这些库函数的最终体积与板端耗时尚未计入。
 - 仅对原圆角填充路径，按 Clang 的 `.su` 和调用指令，圆角路径 `rect → fill → draw → blend → roman_span` 栈帧合计 56 + 136 + 224 + 56 + 24 = 496 B，已含上述 128 B。此值是静态估算，不含调用方、目标像素、中断或外部运行库，尚未测板上峰值。
 
 ## 路径
