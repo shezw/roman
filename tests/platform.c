@@ -38,6 +38,11 @@ static void rows(void)
                 roman_scalar_composite_row(b+1,src+1,mask+1,n,op,0,n,0,1,false);
                 assert(!memcmp(a,b,sizeof a));
             }
+            if(n>=12 && (op==ROMAN_OVER || op==ROMAN_IN || op==ROMAN_SRC || op==ROMAN_ADD)){
+                roman_composite_row(a+1,src+1,NULL,n,op,1.25f,n-1.75f,0,1,false);
+                roman_scalar_composite_row(b+1,src+1,NULL,n,op,1.25f,n-1.75f,0,1,false);
+                assert(!memcmp(a,b,sizeof a));
+            }
         }
     }
     uint8_t m8[N],a8[N],b8[N];

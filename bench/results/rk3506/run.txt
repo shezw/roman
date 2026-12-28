@@ -1,13 +1,13 @@
 2026-12-28, TL3506-MINIEVM-NAND, Linux 6.1.99 armv7l, Cortex-A7 CPU 2, performance (1.2 GHz)
-Aster 6deb53d + masked() direct path, Roman 39cc07f + scalar/ARMv7-NEON opt, Cairo 1.18.6, Pixman 0.46.4, cxc2 0.2
+Aster 6439525, Roman Round-3 (integer HSL/dodge/burn, fractional-clip fast path, ARMv7 NEON prefetch/vld1q), Cairo 1.18.6, Pixman 0.46.4, cxc2 0.2
 Apple clang version 21.0.0 (clang-2100.4.1.1)
 11 rounds, 16 cycles (1600 for round_build_only), 3 warmups, CLOCK_MONOTONIC
 Pure-CPU pair compiled with -mfpu=vfpv4 (0 NEON instructions confirmed via arm-unknown-linux-gnueabihf-objdump).
 Native Roman ARMv7 NEON uses target("no-neon") scalar guard for generated CX code and handwritten platform/neon.h.
 On-device unstripped binary SHA-256:
 7abae8ddad67c03629825d51ba8bc05229b1ffaae13061d74dd987a7b4473972  cpucairo
-373ab1f1fbe36ce79676fa042359373c222b4d1b73542d15a7cecbe48e81deb3  cpuroman_opt
+a114b0ea9b890aee89067119d325ee0edf56a2e67c8be4c22d0b471102d002a8  cpuroman_r3
 43b98ad1556fdd67435277572a7c9647f6fb3789279d3b62d97c994747279fc0  fastcairo
-ffa310d8518b439b34c5b2654e3bbf2cabcb7589b134e4b2f17a2d5a84de4580  roman_opt
-Pixel validation: PASS 62 cases, 11 rounds, 6 builds (cpuroman 48/62, roman vs stock cairo 54/62, fastroman vs fastcairo 47/62).
+0bb0180210d4799f16151207a93403625aa6a85465d94d2754151a5927c227d8  roman_r3
+Pixel validation: PASS 62 cases, 11 rounds, 6 builds (cpuroman 55/62, roman vs stock cairo 62/62, fastroman vs fastcairo 57/62).
 On-device ARMv7 platform.c: PASS NEON vs CX scalar: 28 operators, alpha, tails and Q16/box filters

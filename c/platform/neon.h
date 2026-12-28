@@ -33,6 +33,10 @@ static int blend_over8(uint32_t *dst,const uint32_t *src,const uint32_t *mask,in
     int x=0;
     if(!mask && opacity==255){
         for(;x<=n-8;x+=8){
+#if !defined(__aarch64__)
+            __builtin_prefetch(src+x+16,0,0);
+            __builtin_prefetch(dst+x+16,1,0);
+#endif
             uint8x8x4_t s=vld4_u8((const uint8_t *)(src+x));
             uint8x8x4_t d=vld4_u8((const uint8_t *)(dst+x));
             uint8x8_t inv=vmvn_u8(s.val[3]);
@@ -78,6 +82,15 @@ static int blend8(uint32_t *dst,const uint32_t *src,const uint32_t *mask,int n,u
     if(op>ROMAN_LIGHTEN && op!=ROMAN_HARD_LIGHT && op!=ROMAN_DIFFERENCE && op!=ROMAN_EXCLUSION)return 0;
     int x=0;
     if(op==ROMAN_ADD){
+        if(!mask && opacity==255){
+            for(;x<=n-8;x+=8){
+                const uint8_t *sp=(const uint8_t *)(src+x);
+                uint8_t *dp=(uint8_t *)(dst+x);
+                vst1q_u8(dp,vqaddq_u8(vld1q_u8(sp),vld1q_u8(dp)));
+                vst1q_u8(dp+16,vqaddq_u8(vld1q_u8(sp+16),vld1q_u8(dp+16)));
+            }
+            return x;
+        }
         for(;x<=n-8;x+=8){
             uint8x8x4_t s=load_source(src+x,mask?mask+x:NULL,opacity);
             uint8x8x4_t d=vld4_u8((const uint8_t *)(dst+x));
@@ -198,16 +211,26 @@ void roman_ink_row(uint32_t *dst,uint8_t *alpha,uint8_t *mask,int32_t count,uint
         }
         if(i<count)roman_scalar_ink_row(dst+i,NULL,mask+i,count-i,argb);
     }else if(alpha){
-        uint8x8_t sa=vdup_n_u8(ia);
-        for(;i<=count-16;i+=16){
-            uint8x16_t mq=vld1q_u8(mask+i);
-            uint8x16_t dq=vld1q_u8(alpha+i);
-            uint8x8_t lo_m=vget_low_u8(mq),hi_m=vget_high_u8(mq);
-            uint8x8_t lo_a=ia==255?lo_m:scaled(sa,lo_m);
-            uint8x8_t hi_a=ia==255?hi_m:scaled(sa,hi_m);
-            uint8x8_t lo_r=vadd_u8(lo_a,scaled(vget_low_u8(dq),vmvn_u8(lo_a)));
-            uint8x8_t hi_r=vadd_u8(hi_a,scaled(vget_high_u8(dq),vmvn_u8(hi_a)));
-            vst1q_u8(alpha+i,vcombine_u8(lo_r,hi_r));
+        if(ia==255){
+            for(;i<=count-16;i+=16){
+                uint8x16_t mq=vld1q_u8(mask+i);
+                uint8x16_t dq=vld1q_u8(alpha+i);
+                uint8x8_t lo_a=vget_low_u8(mq),hi_a=vget_high_u8(mq);
+                uint8x8_t lo_r=vadd_u8(lo_a,scaled(vget_low_u8(dq),vmvn_u8(lo_a)));
+                uint8x8_t hi_r=vadd_u8(hi_a,scaled(vget_high_u8(dq),vmvn_u8(hi_a)));
+                vst1q_u8(alpha+i,vcombine_u8(lo_r,hi_r));
+            }
+        }else{
+            uint8x8_t sa=vdup_n_u8(ia);
+            for(;i<=count-16;i+=16){
+                uint8x16_t mq=vld1q_u8(mask+i);
+                uint8x16_t dq=vld1q_u8(alpha+i);
+                uint8x8_t lo_a=scaled(sa,vget_low_u8(mq));
+                uint8x8_t hi_a=scaled(sa,vget_high_u8(mq));
+                uint8x8_t lo_r=vadd_u8(lo_a,scaled(vget_low_u8(dq),vmvn_u8(lo_a)));
+                uint8x8_t hi_r=vadd_u8(hi_a,scaled(vget_high_u8(dq),vmvn_u8(hi_a)));
+                vst1q_u8(alpha+i,vcombine_u8(lo_r,hi_r));
+            }
         }
         if(i<count)roman_scalar_ink_row(NULL,alpha+i,mask+i,count-i,argb);
     }
@@ -229,7 +252,7 @@ void roman_span(uint32_t *row,int32_t begin,int32_t end,uint32_t src,int32_t sam
 {
     if(samples<=0 || begin>=end)return;
     int32_t n=end-begin;
-    if(n<8){
+    if(n<4){
         roman_scalar_span(row,begin,end,src,samples);
         return;
     }
@@ -247,21 +270,20 @@ void roman_span(uint32_t *row,int32_t begin,int32_t end,uint32_t src,int32_t sam
             vst1q_u32(p+i,v);
             vst1q_u32(p+i+4,v);
         }
+        for(;i<=n-4;i+=4)vst1q_u32(p+i,v);
         for(;i<n;i++)p[i]=src;
         return;
     }
-    uint8x8_t sb=vdup_n_u8((uint8_t)src);
-    uint8x8_t sg=vdup_n_u8((uint8_t)(src>>8));
-    uint8x8_t sr=vdup_n_u8((uint8_t)(src>>16));
-    uint8x8_t sa=vdup_n_u8((uint8_t)(src>>24));
+    /* Constant src and inverse scale apply identically to all 4 bytes of each pixel:
+     * straight vld1q/vst1q avoids vld4/vst4 de-interleave stalls on Cortex-A7. */
+    uint8x16_t src_q=vreinterpretq_u8_u32(vdupq_n_u32(src));
     uint8x8_t inv_v=vdup_n_u8((uint8_t)inv);
-    for(;i<=n-8;i+=8){
-        uint8x8x4_t d=vld4_u8((const uint8_t *)(p+i));
-        d.val[0]=vadd_u8(sb,scaled(d.val[0],inv_v));
-        d.val[1]=vadd_u8(sg,scaled(d.val[1],inv_v));
-        d.val[2]=vadd_u8(sr,scaled(d.val[2],inv_v));
-        d.val[3]=vadd_u8(sa,scaled(d.val[3],inv_v));
-        vst4_u8((uint8_t *)(p+i),d);
+    for(;i<=n-4;i+=4){
+        uint8_t *dp=(uint8_t *)(p+i);
+        uint8x16_t d=vld1q_u8(dp);
+        uint8x8_t lo=scaled(vget_low_u8(d),inv_v);
+        uint8x8_t hi=scaled(vget_high_u8(d),inv_v);
+        vst1q_u8(dp,vaddq_u8(src_q,vcombine_u8(lo,hi)));
     }
     if(i<n)roman_scalar_span(p,i,n,src,256);
 }

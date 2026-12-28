@@ -34,13 +34,35 @@ void roman_composite_row(uint32_t *dst,uint32_t *src,uint32_t *mask,int32_t coun
                          float left,float right,float top,float bottom,bool opaque)
 {
     if(!opaque && count>=8){
-        if(!mask && left<=0 && right>=count && top<=0 && bottom>=1){
-            if(op==ROMAN_DST)return;
-            if(op==ROMAN_SRC){__builtin_memmove(dst,src,(size_t)count*4);return;}
-            if(op==ROMAN_CLEAR){__builtin_memset(dst,0,(size_t)count*4);return;}
-            int x=blend8(dst,src,NULL,count,op,255);
-            dst+=x;src+=x;count-=x;left-=x;right-=x;
-            if(!count)return;
+        if(!mask && top<=0 && bottom>=1){
+            if(left<=0 && right>=count){
+                if(op==ROMAN_DST)return;
+                if(op==ROMAN_SRC){__builtin_memmove(dst,src,(size_t)count*4);return;}
+                if(op==ROMAN_CLEAR){__builtin_memset(dst,0,(size_t)count*4);return;}
+                int x=blend8(dst,src,NULL,count,op,255);
+                dst+=x;src+=x;count-=x;left-=x;right-=x;
+                if(!count)return;
+            }else if(left<right && right>0 && left<count){
+                int start=left<=0?0:(int)left;
+                int mid_l=left<=0?0:((int)left+(left>(float)(int)left));
+                int mid_r=right>=count?count:(int)right;
+                int end=right>=count?count:((int)right+(right>(float)(int)right));
+                if(end>count)end=count;
+                if(mid_r-mid_l>=8){
+                    if(start<mid_l)
+                        roman_scalar_composite_row(dst+start,src+start,NULL,1,op,left-start,right-start,top,bottom,false);
+                    int n=mid_r-mid_l;
+                    if(op==ROMAN_SRC)__builtin_memmove(dst+mid_l,src+mid_l,(size_t)n*4);
+                    else if(op==ROMAN_CLEAR)__builtin_memset(dst+mid_l,0,(size_t)n*4);
+                    else if(op!=ROMAN_DST){
+                        int x=blend8(dst+mid_l,src+mid_l,NULL,n,op,255);
+                        if(x<n)roman_scalar_composite_row(dst+mid_l+x,src+mid_l+x,NULL,n-x,op,0,(float)(n-x),0,1,false);
+                    }
+                    if(mid_r<end)
+                        roman_scalar_composite_row(dst+mid_r,src+mid_r,NULL,1,op,left-mid_r,right-mid_r,top,bottom,false);
+                    return;
+                }
+            }
         }else if(mask && op==ROMAN_SRC){
             int x=blend_masked_copy8(dst,src,mask,count);
             dst+=x;src+=x;mask+=x;count-=x;left-=x;right-=x;
@@ -283,7 +305,7 @@ void roman_gradient_box(RomanTarget dst,RomanWindow clip,const RomanShape *box,R
         if(i<2 && r.top+box->ry[i]>top)top=r.top+box->ry[i];
         if(i>=2 && r.bottom-box->ry[i]<bottom)bottom=r.bottom-box->ry[i];
     }
-    enum { STRIP=128 };
+    enum { STRIP=256 };
     uint32_t colors[STRIP],alpha[STRIP];
     int x0=view.bounds.left>>4,x1=(view.bounds.right+15)>>4;
     int y0=view.bounds.top>>4,y1=(view.bounds.bottom+15)>>4;

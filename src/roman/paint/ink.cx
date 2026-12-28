@@ -110,33 +110,50 @@ pub fn roman_sample_strip(RomanInk ink, u32* row, i32 x, i32 y, i32 count) {
            t0 + dt*(count as <f32>) >= -64 && t0 + dt*(count as <f32>) <= 64 {
             let pre_a = roman_premultiply(a);
             let pre_b = roman_premultiply(b);
-            let a0 = a >> 24; let r0 = (a >> 16) & 255u; let g0 = (a >> 8) & 255u; let b0 = a & 255u;
-            let a1 = b >> 24; let r1 = (b >> 16) & 255u; let g1 = (b >> 8) & 255u; let b1 = b & 255u;
-            let opaque = a0 == 255u && a1 == 255u;
+            let a0 = (a >> 24) as <i32>; let r0 = ((a >> 16) & 255u) as <i32>;
+            let g0 = ((a >> 8) & 255u) as <i32>; let b0 = (a & 255u) as <i32>;
+            let da = ((b >> 24) as <i32>) - a0;
+            let dr = (((b >> 16) & 255u) as <i32>) - r0;
+            let dg = (((b >> 8) & 255u) as <i32>) - g0;
+            let db = ((b & 255u) as <i32>) - b0;
             i32 tq = (t0 * 16777216 + (t0 >= 0 ? half : -half)) as <i32>;
             i32 dtq = (dt * 16777216 + (dt >= 0 ? half : -half)) as <i32>;
+            if a0 == 255 && da == 0 {
+                let r0_16 = (r0 << 16) + 32768;
+                let g0_16 = (g0 << 16) + 32768;
+                let b0_16 = (b0 << 16) + 32768;
+                for (i32 i = 0; i < count; i++) {
+                    if tq <= 0 { row[i] = pre_a; }
+                    else if tq >= 16777216 { row[i] = pre_b; }
+                    else {
+                        let s = (tq + 128) >> 8;
+                        let rr = ((r0_16 + dr*s) >> 16) as <u32>;
+                        let gg = ((g0_16 + dg*s) >> 16) as <u32>;
+                        let bb = ((b0_16 + db*s) >> 16) as <u32>;
+                        row[i] = 0xff000000u | (rr << 16) | (gg << 8) | bb;
+                    }
+                    tq += dtq;
+                }
+                return;
+            }
+            let a0_16 = (a0 << 16) + 128;
+            let r0_16 = (r0 << 16) + 128;
+            let g0_16 = (g0 << 16) + 128;
+            let b0_16 = (b0 << 16) + 128;
             for (i32 i = 0; i < count; i++) {
                 if tq <= 0 { row[i] = pre_a; }
                 else if tq >= 16777216 { row[i] = pre_b; }
                 else {
-                    let s = ((tq + 128) >> 8) as <u32>;
-                    let inv = 65536u - s;
-                    if opaque {
-                        let rr = (r0*inv + r1*s + 32768u) >> 16;
-                        let gg = (g0*inv + g1*s + 32768u) >> 16;
-                        let bb = (b0*inv + b1*s + 32768u) >> 16;
-                        row[i] = 0xff000000u | (rr << 16) | (gg << 8) | bb;
-                    } else {
-                        let aq8 = (a0*inv + a1*s + 128u) >> 8;
-                        let rq8 = (r0*inv + r1*s + 128u) >> 8;
-                        let gq8 = (g0*inv + g1*s + 128u) >> 8;
-                        let bq8 = (b0*inv + b1*s + 128u) >> 8;
-                        let aa = (aq8 + 128u) >> 8;
-                        let rr = roman_ink_div255((rq8*aq8 + 32768u) >> 16);
-                        let gg = roman_ink_div255((gq8*aq8 + 32768u) >> 16);
-                        let bb = roman_ink_div255((bq8*aq8 + 32768u) >> 16);
-                        row[i] = (aa << 24) | (rr << 16) | (gg << 8) | bb;
-                    }
+                    let s = (tq + 128) >> 8;
+                    let aq8 = ((a0_16 + da*s) >> 8) as <u32>;
+                    let rq8 = ((r0_16 + dr*s) >> 8) as <u32>;
+                    let gq8 = ((g0_16 + dg*s) >> 8) as <u32>;
+                    let bq8 = ((b0_16 + db*s) >> 8) as <u32>;
+                    let aa = (aq8 + 128u) >> 8;
+                    let rr = roman_ink_div255((rq8*aq8 + 32768u) >> 16);
+                    let gg = roman_ink_div255((gq8*aq8 + 32768u) >> 16);
+                    let bb = roman_ink_div255((bq8*aq8 + 32768u) >> 16);
+                    row[i] = (aa << 24) | (rr << 16) | (gg << 8) | bb;
                 }
                 tq += dtq;
             }
