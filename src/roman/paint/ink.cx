@@ -5,6 +5,71 @@ pub struct RomanStop {
     u32 color; // straight ARGB; associate after interpolating the stops
 }
 
+// Freestanding atan2 returning turns in [0, 1) (0 along +x, 0.25 along +y).
+// Max error < 0.00012 turns; zero libm dependency.
+priv fn roman_atan2_turns(f32 y, f32 x) -> f32 {
+    let ax = x < 0 ? -x : x;
+    let ay = y < 0 ? -y : y;
+    if ax == 0 && ay == 0 { return 0; }
+    let swap = ay > ax;
+    let z = swap ? ax / ay : ay / ax;
+    let z2 = z * z;
+    f32 c1 = 0.1591336;
+    f32 c3 = -0.0525688;
+    f32 c5 = 0.0286703;
+    f32 c7 = -0.0135493;
+    f32 c9 = 0.0033160;
+    f32 r = z * (c1 + z2 * (c3 + z2 * (c5 + z2 * (c7 + z2 * c9))));
+    f32 qtr = 0.25;
+    f32 half = 0.5;
+    if swap { r = qtr - r; }
+    if x < 0 { r = half - r; }
+    if y < 0 { r = 1 - r; }
+    if r >= 1 { r -= 1; }
+    if r < 0 { r += 1; }
+    return r;
+}
+
+priv fn conic_t(f32 u, f32 v, f32 start_rad, f32 sweep_rad) -> f32 {
+    f32 inv2pi = 0.15915494;
+    f32 ang = roman_atan2_turns(v, u) - start_rad * inv2pi;
+    i32 cell = ang as <i32>;
+    if ang < (cell as <f32>) { cell--; }
+    ang -= cell as <f32>;
+    if sweep_rad > 0 {
+        f32 twopi = 6.2831853;
+        return ang * (twopi / sweep_rad);
+    }
+    return ang;
+}
+
+// 4x4 Bayer ordered threshold in [0..15] for spatial gradient dithering.
+priv fn bayer4_idx(i32 x, i32 y) -> u32 {
+    let idx = ((y & 3) << 2) | (x & 3);
+    if idx == 0 { return 0u; } if idx == 1 { return 8u; } if idx == 2 { return 2u; } if idx == 3 { return 10u; }
+    if idx == 4 { return 12u; } if idx == 5 { return 4u; } if idx == 6 { return 14u; } if idx == 7 { return 6u; }
+    if idx == 8 { return 3u; } if idx == 9 { return 11u; } if idx == 10 { return 1u; } if idx == 11 { return 9u; }
+    if idx == 12 { return 15u; } if idx == 13 { return 7u; } if idx == 14 { return 13u; }
+    return 5u;
+}
+
+priv fn roman_ramp_lookup_dither(u32* ramp, f32 t, u8 spread, f32 bias) -> u32 {
+    if t != t { return 0u; }
+    if spread == 0 {
+        if t <= 0 { return ramp[0]; }
+        if t >= 1 { return ramp[512]; }
+        let idx = (t * 512 + bias) as <i32>;
+        return ramp[idx < 0 ? 0 : (idx > 512 ? 512 : idx)];
+    }
+    if __builtin_fabsf(t) >= 16777216 { t = 0; }
+    i32 cell = t as <i32>;
+    if t < (cell as <f32>) { cell--; }
+    t -= cell as <f32>;
+    if spread == 1 && (cell & 1) != 0 { t = 1 - t; }
+    let idx = (t * 512 + bias) as <i32>;
+    return ramp[idx < 0 ? 0 : (idx > 512 ? 512 : idx)];
+}
+
 // Inverse device mapping. Linear brushes use the first row for t,
 // concentric gradients use both rows and normalized radii.
 pub struct RomanInk {
@@ -14,6 +79,8 @@ pub struct RomanInk {
     bool nearest;
     bool square;
     bool radial;
+    bool conic;
+    bool dither;
     u8 spread; // pad, reflect, repeat
     f32 fx;
     f32 fy;
@@ -24,6 +91,10 @@ pub struct RomanInk {
     f32 d;
     f32 e;
     f32 f;
+    // Optional stateless SIMD dispatch hooks (null in pure CX builds).
+    fn(u32*, i32, i32, u32, i32)? span_fn;
+    fn(u32*, u32*, i32, u32)? over_fn;
+    fn(void*, u32*?, u32*, i32, i32, i32)? sample_fn;
 
     fn sample(f32 x, f32 y) -> u32 {
         if self.texture.valid() {
@@ -32,7 +103,10 @@ pub struct RomanInk {
         }
         if self.stops.len == 0 { return self.color; }
         f32 t = self.a*x+self.c*y+self.e;
-        if self.radial {
+        if self.conic {
+            let v = self.b*x+self.d*y+self.f;
+            t = conic_t(t, v, self.fx, self.fy);
+        } else if self.radial {
             let v = self.b*x+self.d*y+self.f;
             // |P - (1-t)F|² = (fr + t(1-fr))². Choose the last
             // intersection with a non-negative radius, before spread.
@@ -212,7 +286,53 @@ pub fn roman_sample_strip_ramp(RomanInk ink, u32*? ramp, u32* row, i32 x, i32 y,
         for (i32 i = 0; i < count; i++) { row[i] = ink.color; }
         return;
     }
+    if ink.conic && ramp != null {
+        let fx = (x as <f32>) + half;
+        let fy = (y as <f32>) + half;
+        f32 u = ink.a * fx + ink.c * fy + ink.e;
+        f32 v = ink.b * fx + ink.d * fy + ink.f;
+        let du = ink.a;
+        let dv = ink.b;
+        let spread = ink.spread;
+        let dither = ink.dither;
+        let seam_aa = spread == 0 && ramp[0] != ramp[512];
+        f32 inv16 = 0.0625;
+        f32 inv2pi = 0.15915494;
+        f32 eps = 0.000001;
+        f32 max_sw = 0.125;
+        f32 step_r = 0;
+        if seam_aa {
+            f32 s2 = du * du + dv * dv + ink.c * ink.c + ink.d * ink.d;
+            f32 sr = __builtin_sqrtf(s2 * half);
+            step_r = sr * inv2pi;
+        }
+        for (i32 i = 0; i < count; i++) {
+            f32 t = conic_t(u, v, ink.fx, ink.fy);
+            f32 bias = dither ? (((bayer4_idx(x + i, y) as <f32>) + half) * inv16) : half;
+            u32 col = roman_ramp_lookup_dither(ramp, t, spread, bias);
+            if seam_aa && t >= 0 && t <= 1 {
+                f32 r2 = u * u + v * v;
+                if r2 > eps {
+                    f32 rr = __builtin_sqrtf(r2);
+                    f32 sw = step_r / rr;
+                    if sw > max_sw { sw = max_sw; }
+                    f32 hw = sw * half;
+                    if t < hw || t > 1 - hw {
+                        f32 w_start = t < hw ? (half + t / sw) : (half - (1 - t) / sw);
+                        u32 f0 = (w_start * 255 + half) as <u32>;
+                        if f0 > 255u { f0 = 255u; }
+                        u32 f1 = 255u - f0;
+                        col = roman_scale(ramp[0], f0) + roman_scale(ramp[512], f1);
+                    }
+                }
+            }
+            row[i] = col;
+            u += du; v += dv;
+        }
+        return;
+    }
     if ink.radial && ramp != null {
+        f32 inv16 = 0.0625;
         let fx = (x as <f32>) + half;
         let fy = (y as <f32>) + half;
         f32 u = ink.a * fx + ink.c * fy + ink.e - ink.fx;
@@ -220,26 +340,71 @@ pub fn roman_sample_strip_ramp(RomanInk ink, u32*? ramp, u32* row, i32 x, i32 y,
         let du = ink.a;
         let dv = ink.b;
         let spread = ink.spread;
-        if ink.fx == 0 && ink.fy == 0 && ink.fr == 0 {
-            if dv == 0 {
-                let v2 = v * v;
-                if spread == 0 {
+        let dither = ink.dither;
+        if ink.fx == 0 && ink.fy == 0 && ink.fr >= 0 && ink.fr < 1 {
+            if ink.fr == 0 {
+                if dv == 0 {
+                    let v2 = v * v;
+                    if spread == 0 && !dither {
+                        for (i32 i = 0; i < count; i++) {
+                            let d2 = u * u + v2;
+                            if d2 >= 1 { row[i] = ramp[512]; }
+                            else { row[i] = ramp[(__builtin_sqrtf(d2) * 512 + half) as <i32>]; }
+                            u += du;
+                        }
+                        return;
+                    }
                     for (i32 i = 0; i < count; i++) {
-                        let d2 = u * u + v2;
-                        if d2 >= 1 { row[i] = ramp[512]; }
-                        else { row[i] = ramp[(__builtin_sqrtf(d2) * 512 + half) as <i32>]; }
+                        f32 bias = dither ? (((bayer4_idx(x + i, y) as <f32>) + half) * inv16) : half;
+                        row[i] = roman_ramp_lookup_dither(ramp, __builtin_sqrtf(u * u + v2), spread, bias);
                         u += du;
                     }
                     return;
                 }
                 for (i32 i = 0; i < count; i++) {
-                    row[i] = roman_ramp_lookup(ramp, __builtin_sqrtf(u * u + v2), spread);
-                    u += du;
+                    f32 bias = dither ? (((bayer4_idx(x + i, y) as <f32>) + half) * inv16) : half;
+                    row[i] = roman_ramp_lookup_dither(ramp, __builtin_sqrtf(u * u + v * v), spread, bias);
+                    u += du; v += dv;
+                }
+                return;
+            }
+            let fr = ink.fr;
+            let inv_dr = 1 / (1 - fr);
+            let fr2 = fr * fr;
+            if spread == 0 && !dither {
+                if dv == 0 {
+                    let v2 = v * v;
+                    for (i32 i = 0; i < count; i++) {
+                        let d2 = u * u + v2;
+                        if d2 <= fr2 { row[i] = ramp[0]; }
+                        else if d2 >= 1 { row[i] = ramp[512]; }
+                        else {
+                            f32 r = __builtin_sqrtf(d2);
+                            let t = (r - fr) * inv_dr;
+                            row[i] = ramp[(t * 512 + half) as <i32>];
+                        }
+                        u += du;
+                    }
+                    return;
+                }
+                for (i32 i = 0; i < count; i++) {
+                    let d2 = u * u + v * v;
+                    if d2 <= fr2 { row[i] = ramp[0]; }
+                    else if d2 >= 1 { row[i] = ramp[512]; }
+                    else {
+                        f32 r = __builtin_sqrtf(d2);
+                        let t = (r - fr) * inv_dr;
+                        row[i] = ramp[(t * 512 + half) as <i32>];
+                    }
+                    u += du; v += dv;
                 }
                 return;
             }
             for (i32 i = 0; i < count; i++) {
-                row[i] = roman_ramp_lookup(ramp, __builtin_sqrtf(u * u + v * v), spread);
+                f32 r = __builtin_sqrtf(u * u + v * v);
+                let t = (r - fr) * inv_dr;
+                f32 bias = dither ? (((bayer4_idx(x + i, y) as <f32>) + half) * inv16) : half;
+                row[i] = roman_ramp_lookup_dither(ramp, t, spread, bias);
                 u += du; v += dv;
             }
             return;
@@ -252,7 +417,7 @@ pub fn roman_sample_strip_ramp(RomanInk ink, u32*? ramp, u32* row, i32 x, i32 y,
             let fr2 = ink.fr * ink.fr;
             f32 b = u * ink.fx + v * ink.fy - ink.fr * dr;
             let db = du * ink.fx + dv * ink.fy;
-            if spread == 0 {
+            if spread == 0 && !dither {
                 if dv == 0 {
                     let v2_fr2 = v * v - fr2;
                     for (i32 i = 0; i < count; i++) {
@@ -279,13 +444,14 @@ pub fn roman_sample_strip_ramp(RomanInk ink, u32*? ramp, u32* row, i32 x, i32 y,
                 let c = u * u + v * v - fr2;
                 let det = b * b - a * c;
                 let t = (-b - __builtin_sqrtf(det > 0 ? det : 0)) * inv_a;
-                row[i] = roman_ramp_lookup(ramp, t, spread);
+                f32 bias = dither ? (((bayer4_idx(x + i, y) as <f32>) + half) * inv16) : half;
+                row[i] = roman_ramp_lookup_dither(ramp, t, spread, bias);
                 u += du; v += dv; b += db;
             }
             return;
         }
     }
-    if !ink.radial && ramp != null &&
+    if !ink.radial && !ink.conic && ramp != null &&
        !(ink.spread == 0 && ink.stops.len == 2 && ink.stops[0].offset == 0 && ink.stops[1].offset == 1) {
         let t_base = ink.a * half + ink.c * ((y as <f32>) + half) + ink.e;
         let dt = ink.a;
@@ -297,6 +463,24 @@ pub fn roman_sample_strip_ramp(RomanInk ink, u32*? ramp, u32* row, i32 x, i32 y,
             let tq0 = (tb + (tb >= 0.0 ? half_d : -half_d)) as <i64>;
             let dtq = (ds + (ds >= 0.0 ? half_d : -half_d)) as <i64>;
             i64 tq = tq0 + (x as <i64>) * dtq;
+            if ink.dither {
+                for (i32 i = 0; i < count; i++) {
+                    i64 bias = (((bayer4_idx(x + i, y) as <i64>) * 2 + 1) << 10);
+                    i64 v = tq;
+                    if ink.spread == 0 {
+                        v = v < 0 ? 0 : (v > 16777216 ? 16777216 : v);
+                    } else if ink.spread == 2 {
+                        v = v & 16777215;
+                    } else {
+                        let f = v & 16777215;
+                        v = ((v >> 24) & 1) != 0 ? 16777216 - f : f;
+                    }
+                    i32 idx = ((v + bias) >> 15) as <i32>;
+                    row[i] = ramp[idx > 512 ? 512 : idx];
+                    tq += dtq;
+                }
+                return;
+            }
             if ink.spread == 0 {
                 for (i32 i = 0; i < count; i++) {
                     let c = tq < 0 ? 0 : (tq > 16777216 ? 16777216 : tq);
@@ -328,7 +512,7 @@ pub fn roman_sample_strip_ramp(RomanInk ink, u32*? ramp, u32* row, i32 x, i32 y,
 // A horizontal gradient is invariant along Y, even on a clipped tile.
 pub fn roman_sample_strip(RomanInk ink, u32* row, i32 x, i32 y, i32 count) {
     f32 half = 0.5;
-    if !ink.radial && ink.spread == 0 && ink.stops.len == 2 &&
+    if !ink.radial && !ink.conic && ink.spread == 0 && ink.stops.len == 2 &&
        ink.stops[0].offset == 0 && ink.stops[1].offset == 1 {
         let a = ink.stops[0].color;
         let b = ink.stops[1].color;
@@ -381,15 +565,29 @@ pub fn roman_sample_strip(RomanInk ink, u32* row, i32 x, i32 y, i32 count) {
                     let dg0 = (dg0_f + (dg0_f >= 0 ? half : -half)) as <i32>;
                     let db0 = (db0_f + (db0_f >= 0 ? half : -half)) as <i32>;
                     if a0 == 255 && da == 0 {
-                        i32 rq = (r0 << 20) + 524288 + dr0;
-                        i32 gq = (g0 << 20) + 524288 + dg0;
-                        i32 bq = (b0 << 20) + 524288 + db0;
-                        for (; i < mid_end; i++) {
-                            let rr = (rq >> 20) as <u32>;
-                            let gg = (gq >> 20) as <u32>;
-                            let bb = (bq >> 20) as <u32>;
-                            row[i] = 0xff000000u | (rr << 16) | (gg << 8) | bb;
-                            rq += drq; gq += dgq; bq += dbq;
+                        if ink.dither {
+                            i32 rq = (r0 << 20) + dr0;
+                            i32 gq = (g0 << 20) + dg0;
+                            i32 bq = (b0 << 20) + db0;
+                            for (; i < mid_end; i++) {
+                                i32 d = (((bayer4_idx(x + i, y) as <i32>) * 2 + 1) << 15);
+                                i32 rr = (rq + d) >> 20; if rr < 0 { rr = 0; } if rr > 255 { rr = 255; }
+                                i32 gg = (gq + d) >> 20; if gg < 0 { gg = 0; } if gg > 255 { gg = 255; }
+                                i32 bb = (bq + d) >> 20; if bb < 0 { bb = 0; } if bb > 255 { bb = 255; }
+                                row[i] = 0xff000000u | ((rr as <u32>) << 16) | ((gg as <u32>) << 8) | (bb as <u32>);
+                                rq += drq; gq += dgq; bq += dbq;
+                            }
+                        } else {
+                            i32 rq = (r0 << 20) + 524288 + dr0;
+                            i32 gq = (g0 << 20) + 524288 + dg0;
+                            i32 bq = (b0 << 20) + 524288 + db0;
+                            for (; i < mid_end; i++) {
+                                let rr = (rq >> 20) as <u32>;
+                                let gg = (gq >> 20) as <u32>;
+                                let bb = (bq >> 20) as <u32>;
+                                row[i] = 0xff000000u | (rr << 16) | (gg << 8) | bb;
+                                rq += drq; gq += dgq; bq += dbq;
+                            }
                         }
                     } else {
                         let da0_f = (da as <f32>) * t_start * scale20;

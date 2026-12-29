@@ -8,7 +8,10 @@
 
 set -euo pipefail
 lib=$(cd "$(dirname "$0")" && pwd)
-if [[ -x "$lib/../../cxc/build/cxc2" ]]; then
+if [[ -x "$lib/../../cxc/build/cxc3" ]]; then
+    cxc=${CXC:-"$lib/../../cxc/build/cxc3"}
+    runtime=${ROMAN_RUNTIME:-"$lib/../../cxc0/runtime"}
+elif [[ -x "$lib/../../cxc/build/cxc2" ]]; then
     cxc=${CXC:-"$lib/../../cxc/build/cxc2"}
     runtime=${ROMAN_RUNTIME:-"$lib/../../cxc0/runtime"}
 else
@@ -64,3 +67,35 @@ cp "$out/roman.c" "$out/roman-generated.inc"
 "$host_cc" -std=c11 -O2 -DCX_FREESTANDING -I"$out" -I"$runtime" -Wno-parentheses-equality \
     -fsanitize=address,undefined -fno-sanitize-recover=all "$lib/tests/platform.c" -o "$out/platform"
 "$out/platform"
+
+# Verify x86-64 SSE2/SSSE3 parity on macOS (Rosetta) or x86_64 hosts.
+if [[ "$(uname -s)" == "Darwin" ]] && arch -x86_64 /usr/bin/true 2>/dev/null; then
+    "$host_cc" -arch x86_64 -msse2 -mssse3 -std=c11 -O2 -DCX_FREESTANDING -I"$out" -I"$runtime" \
+        -Wno-parentheses-equality "$lib/tests/platform.c" -o "$out/platform_ssse3"
+    "$out/platform_ssse3"
+    "$host_cc" -arch x86_64 -msse2 -mno-ssse3 -std=c11 -O2 -DCX_FREESTANDING -I"$out" -I"$runtime" \
+        -Wno-parentheses-equality "$lib/tests/platform.c" -o "$out/platform_sse2"
+    "$out/platform_sse2"
+fi
+
+# Verify standalone single-file C11 amalgamation (zero CX toolchain headers) and ROMAN_LITE MCU budget.
+CXC="$cxc" bash "$lib/scripts/dist.sh" "$lib/dist"
+"$host_cc" -std=c11 -O2 -Wall -Wextra -Werror -I"$lib/dist" \
+    "$lib/examples/c_quickstart.c" "$lib/dist/roman_amalgamation.c" -lm -o "$out/c_quickstart"
+"$out/c_quickstart"
+
+clang --target=armv7em-none-eabihf -mcpu=cortex-m4 -std=c11 -Oz -Wall -Wextra -Werror \
+    -ffreestanding -fno-math-errno -fno-stack-protector -I"$lib/dist" \
+    -c "$lib/dist/roman_lite_amalgamation.c" -o "$out/roman_lite.o"
+llvm-size -A "$out/roman_lite.o"
+lite_text=$(llvm-size -A "$out/roman_lite.o" | awk '$1==".text"{print $2}')
+if [[ -z "$lite_text" || "$lite_text" -gt 20480 ]]; then
+    echo "ROMAN_LITE .text budget exceeded: ${lite_text:-unknown} > 20480 B" >&2
+    exit 1
+fi
+if llvm-nm -u "$out/roman_lite.o" | grep -qE '__aeabi_d|floor'; then
+    echo "ROMAN_LITE pulled double-precision soft-float or libm symbols:" >&2
+    llvm-nm -u "$out/roman_lite.o" >&2
+    exit 1
+fi
+echo "PASS ROMAN_LITE Cortex-M4: .text=${lite_text} B (<=20480 B), zero f64/libm symbols"

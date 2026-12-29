@@ -442,63 +442,6 @@ pub fn roman_composite_row(u32* dst, u32* src, u32*? mask, i32 count, u32 op,
     }
 }
 
-// A8 glyph coverage can target either a color surface or another mask.
-pub fn roman_ink_row(u32*? dst, u8*? alpha, u8* mask, i32 count, u32 argb) {
-    let ink = roman_premultiply(argb);
-    let ia = ink >> 24;
-    if ia == 0u { return; }
-    if dst != null {
-        let pm = 0x00ff00ffu;
-        let round = 0x00800080u;
-        let ink_lo = ink & pm;
-        let ink_hi = (ink >> 8) & pm;
-        if ia < 255u {
-            for (i32 i = 0; i < count; i++) {
-                let m = mask[i] as <u32>;
-                let v_lo = ink_lo * m + round;
-                let v_hi = ink_hi * m + round;
-                let s_lo = ((v_lo + ((v_lo >> 8) & pm)) >> 8) & pm;
-                let s_hi = ((v_hi + ((v_hi >> 8) & pm)) >> 8) & pm;
-                let inv = 255u - (s_hi >> 16);
-                let d = dst[i];
-                let d_lo = (d & pm) * inv + round;
-                let d_hi = ((d >> 8) & pm) * inv + round;
-                let r_lo = s_lo + (((d_lo + ((d_lo >> 8) & pm)) >> 8) & pm);
-                let r_hi = s_hi + (((d_hi + ((d_hi >> 8) & pm)) >> 8) & pm);
-                dst[i] = r_lo | (r_hi << 8);
-            }
-            return;
-        }
-        for (i32 i = 0; i < count; i++) {
-            let m = mask[i] as <u32>;
-            if m == 0u { continue; }
-            if m == 255u { dst[i] = ink; continue; }
-            let v_lo = ink_lo * m + round;
-            let v_hi = ink_hi * m + round;
-            let s_lo = ((v_lo + ((v_lo >> 8) & pm)) >> 8) & pm;
-            let s_hi = ((v_hi + ((v_hi >> 8) & pm)) >> 8) & pm;
-            let inv = 255u - m;
-            let d = dst[i];
-            let d_lo = (d & pm) * inv + round;
-            let d_hi = ((d >> 8) & pm) * inv + round;
-            let r_lo = s_lo + (((d_lo + ((d_lo >> 8) & pm)) >> 8) & pm);
-            let r_hi = s_hi + (((d_hi + ((d_hi >> 8) & pm)) >> 8) & pm);
-            dst[i] = r_lo | (r_hi << 8);
-        }
-    } else if alpha != null {
-        for (i32 i = 0; i < count; i++) {
-            let sa = roman_div255(ia * (mask[i] as <u32>));
-            let d = alpha[i] as <u32>;
-            alpha[i] = (sa + roman_div255(d * (255u - sa))) as <u8>;
-        }
-    }
-}
-
-// Forward traversal permits compacting a buffer in place.
-pub fn roman_extract_alpha(u32* src, u8* dst, usize count) {
-    for (usize i = 0; i < count; i++) { dst[i] = (src[i] >> 24) as <u8>; }
-}
-
 // fx/fy are 7-bit phases. A nonzero phase needs one extra column/row.
 pub fn roman_tint_row(u32* dst, i32 count, u8* mask, usize stride, u32 fx, u32 fy,
                       bool inverse, bool behind, u32 argb) {

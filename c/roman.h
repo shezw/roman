@@ -23,22 +23,34 @@ typedef struct RomanPath RomanPath;
 typedef struct {
     uint32_t color;
     float a,b,c,d,e,f; /* inverse device-to-brush mapping */
-    bool radial, nearest, square;
-    float fx,fy,fr; /* focal circle, relative to the unit end circle */
+    bool radial, nearest, square, conic; /* conic: angular gradient around (u,v)=(0,0) */
+    float fx,fy,fr; /* focal circle (radial) or start_rad, sweep_rad (conic) */
     uint8_t spread; /* 0 pad, 1 reflect, 2 repeat */
+    bool dither; /* 4x4 Bayer ordered gradient dithering (reduces 8-bit banding) */
     RomanTarget texture; /* optional, borrowed */
 } RomanBrush;
+enum { ROMAN_JOIN_MITER=0, ROMAN_JOIN_ROUND=1, ROMAN_JOIN_BEVEL=2 };
+enum { ROMAN_CAP_BUTT=0, ROMAN_CAP_ROUND=1, ROMAN_CAP_SQUARE=2 };
 size_t roman_path_bytes(size_t edges, size_t stops);
 RomanPath *roman_path_begin(void *memory, size_t edges, size_t stops);
 void roman_operand(RomanPath *path, bool even_odd, bool intersection);
+void roman_clip_begin(RomanPath *path, bool intersection);
+void roman_clip_end(RomanPath *path);
 void roman_move(RomanPath *path, float x, float y);
 void roman_line(RomanPath *path, float x, float y);
+void roman_quad(RomanPath *path, float cx, float cy, float x, float y);
 void roman_cubic(RomanPath *path, const float xy[6]);
 void roman_close(RomanPath *path);
 size_t roman_finish(RomanPath *path);
 /* Fill a second, empty workspace. Phase is normalized to [0,period).
  * Returns required edge count or SIZE_MAX for invalid/over-limit geometry. */
 size_t roman_dash(RomanPath *dst, RomanPath *src, const double *lengths, size_t n, double phase, double scale);
+/* Expand explicit stroke edges of src into closed nonzero-fill polygons in dst.
+ * mat2x2 ({a,b,c,d}) transforms local pen offsets into device space (NULL => identity).
+ * Returns required edge count or SIZE_MAX for invalid/over-limit geometry. */
+size_t roman_stroke_expand(RomanPath *dst, RomanPath *src, float width,
+                           uint8_t cap, uint8_t join, float miter_limit,
+                           const float mat2x2[4]);
 /* Reuse one path for fill and stroke with different gradients. */
 bool roman_use_stops(RomanPath *path, size_t count);
 void roman_stop(RomanPath *path, size_t i, float offset, uint32_t argb);
@@ -48,6 +60,12 @@ bool roman_target_valid(RomanTarget dst);
 void roman_fill_box(RomanTarget dst, RomanWindow clip, const RomanShape *box, const RomanShape *hole, uint32_t straight_argb);
 void roman_draw_image(RomanTarget dst, RomanWindow clip, RomanTarget source, RomanWindow area,
                       uint8_t opacity, bool nearest);
+/* Alias-free fractional-coverage box-area downsampling draw (best for >2x minification). */
+void roman_draw_image_area(RomanTarget dst, RomanWindow clip, RomanTarget source, RomanWindow area,
+                           uint8_t opacity);
+/* High-quality 4x4 Mitchell-Netravali bicubic upsampling draw (crisp, ring-free). */
+void roman_draw_image_cubic(RomanTarget dst, RomanWindow clip, RomanTarget source, RomanWindow area,
+                            uint8_t opacity);
 /* Unconditional replacement in an integer window, including transparent clears. */
 void roman_clear_rect(RomanTarget dst, int x, int y, int width, int height, uint32_t straight_argb);
 /* Composite a pre-clipped row of count pixels. Rows may not overlap. */
@@ -79,6 +97,14 @@ void roman_pattern_row(uint32_t *dst, int32_t count, uint32_t *src, size_t w, si
  * otherwise supply 2*radius+1 normalized Q16 taps. The exterior is transparent. */
 bool roman_filter(uint8_t *pixels, uint8_t *scratch, size_t w, size_t h,
                   size_t channels, size_t radius, uint32_t *weights);
+/* Two separable edge-clamped box passes (no transparent exterior / no halo needed). */
+bool roman_filter_clamp(uint8_t *pixels, uint8_t *scratch, size_t w, size_t h,
+                        size_t channels, size_t radius);
+/* Row-level pixel format conversions (RGB565 + Bayer dithering, RGBA8888). */
+void roman_argb_to_rgb565(uint16_t *dst, const uint32_t *src, int32_t count,
+                          int32_t x, int32_t y, bool swap_bytes, bool dither);
+void roman_rgb565_to_argb(uint32_t *dst, const uint16_t *src, int32_t count, bool swap_bytes);
+void roman_argb_to_rgba8888(uint8_t *dst, const uint32_t *src, int32_t count, bool unpremultiply);
 /* Geometry, sampling and layer planning share device-space coordinates. */
 bool roman_inverse3(const double m[9], double out[9]);
 void roman_project_row(uint32_t *row, int32_t count, uint32_t *src, int32_t width, int32_t height,
@@ -90,6 +116,31 @@ bool roman_tile_next(int32_t *x, int32_t *y, int32_t width, int32_t height,
                      int32_t left, int32_t right, int32_t bottom);
 void roman_gradient_box(RomanTarget dst, RomanWindow clip, const RomanShape *shape, RomanPath *path,
                         int ox, int oy, RomanBrush brush);
+/* Lock-free strip partitioning for multi-core CPU rendering (no shared mutable state).
+ * Workers call roman_slice_band / roman_slice_clip with index in [0, workers) and
+ * render the same immutable RomanPath / RomanShape / RomanTarget concurrently. */
+bool roman_slice_band(int32_t total, int32_t index, int32_t workers, int32_t *start, int32_t *end);
+bool roman_slice_clip(RomanWindow clip, int32_t index, int32_t workers, RomanWindow *out);
+/* Optional thin 2D hardware delegate hooks (RGA, DMA2D, PXP, GPU blitter).
+ * Each callback returns true if handled in hardware, or false to fall back to CPU/SIMD.
+ * Stateless by design: pass NULL or leave individual hooks NULL for zero overhead. */
+typedef struct {
+    void *user;
+    bool (*clear_rect)(void *user, RomanTarget dst, int x, int y, int w, int h, uint32_t premul_argb);
+    bool (*blit_over)(void *user, RomanTarget dst, int dx, int dy,
+                      RomanTarget src, int sx, int sy, int w, int h, uint8_t opacity);
+    bool (*scaled_blit)(void *user, RomanTarget dst, RomanWindow clip,
+                        RomanTarget src, RomanWindow area, uint8_t opacity, bool nearest);
+    bool (*box_blur)(void *user, uint8_t *pixels, uint8_t *scratch,
+                     size_t w, size_t h, size_t channels, size_t radius, bool clamp);
+} RomanAccelOps;
+void roman_clear_rect_ex(RomanTarget dst, int x, int y, int width, int height,
+                         uint32_t straight_argb, const RomanAccelOps *ops);
+void roman_draw_image_ex(RomanTarget dst, RomanWindow clip, RomanTarget source, RomanWindow area,
+                         uint8_t opacity, bool nearest, const RomanAccelOps *ops);
+bool roman_filter_ex(uint8_t *pixels, uint8_t *scratch, size_t w, size_t h,
+                     size_t channels, size_t radius, uint32_t *weights, bool clamp,
+                     const RomanAccelOps *ops);
 #ifdef __cplusplus
 }
 #endif

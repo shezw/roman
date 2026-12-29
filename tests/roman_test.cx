@@ -11,6 +11,7 @@
 //    @email   : hello@shezw.com
 
 import roman;
+import roman.geometry.stroke;
 
 test "borrow storage, protect row ends, invalidate on bad reattach" {
     u32[17] buffer;
@@ -365,4 +366,299 @@ test "dash phase continues across bends and restarts on each contour" {
     assert(pieces[2].y == 4 && pieces[3].x == 10 && pieces[3].u == 14,"restart");
     dst.attach(slice_from(&pieces[0],1));
     assert(!dst.dash(src,&lengths[0],2,0,1) && dst.count == 5,"report required capacity");
+}
+
+test "quadratic bezier subdivision fills symmetric arch" {
+    RomanEdge[64] edges;
+    RomanPath path;
+    path.attach(edges);
+    path.move_to(4, 28);
+    path.quad_to(16, 4, 28, 28);
+    path.finish(true);
+    assert(path.ready() && path.count >= 6, "quad subdivided");
+    u32[32 * 32] px;
+    Roman frame;
+    assert(frame.attach(px, 32, 32, 32), "target");
+    frame.paint(0xff000000u);
+    frame.fill_path(path, 0xffffffffu);
+    assert(px[22 * 32 + 16] == 0xffffffffu, "interior filled");
+    assert(px[10 * 32 + 16] == 0xff000000u, "above arch empty");
+    assert(px[20 * 32 + 10] == px[20 * 32 + 21], "symmetric");
+}
+
+test "stroke-to-fill expansion handles miter, bevel, round, caps and non-uniform transform" {
+    RomanEdge[16] src_buf;
+    RomanEdge[256] exp_buf;
+    RomanPath src;
+    src.attach(src_buf);
+    // Sharp 90-degree corner at (20, 20): horizontal right then vertical down.
+    src.move_to(6, 20);
+    src.line_to(20, 20);
+    src.line_to(20, 34);
+    src.finish();
+
+    // 1. MITER join (miter_limit = 4 >= sqrt(2)) fills outer corner (22, 18) with width=6 (r=3).
+    RomanPath dst;
+    dst.attach(exp_buf);
+    assert(roman_expand_stroke(&dst, src, 6, 0, 0, 4, 1, 0, 0, 1), "miter expand");
+    u32[40 * 40] px;
+    Roman frame;
+    assert(frame.attach(px, 40, 40, 40), "target");
+    frame.paint(0xff000000u);
+    frame.fill_path(dst, 0xffffffffu);
+    assert(px[18 * 40 + 22] == 0xffffffffu, "miter outer tip filled");
+    assert(px[20 * 40 + 4] == 0xff000000u, "butt cap stops at x=6");
+
+    // 2. BEVEL join clips the outer corner (22, 17.5).
+    dst.attach(exp_buf);
+    assert(roman_expand_stroke(&dst, src, 6, 2, 2, 4, 1, 0, 0, 1), "bevel+square expand");
+    frame.paint(0xff000000u);
+    frame.fill_path(dst, 0xffffffffu);
+    assert(px[17 * 40 + 22] == 0xff000000u, "bevel clips outer tip");
+    assert(px[20 * 40 + 4] == 0xffffffffu, "square cap extends left of x=6");
+
+    // 3. Non-uniform transform scale(3, 1) with width=4 makes horizontal stroke 4px tall, vertical stroke 12px wide.
+    dst.attach(exp_buf);
+    assert(roman_expand_stroke(&dst, src, 4, 1, 1, 4, 3, 0, 0, 1), "non-uniform round expand");
+    frame.paint(0xff000000u);
+    frame.fill_path(dst, 0xffffffffu);
+    assert(px[28 * 40 + 25] == 0xffffffffu, "vertical stroke widened by sx=3");
+    assert(px[16 * 40 + 12] == 0xff000000u, "horizontal stroke stays 4px tall");
+
+    // 4. Dry-run sizing when buffer is too small reports exact edge count.
+    dst.attach(slice_from(&exp_buf[0], 4));
+    assert(!roman_expand_stroke(&dst, src, 6, 0, 0, 4, 1, 0, 0, 1) && dst.count == 12, "dry-run capacity");
+}
+
+test "conic gradient samples all four quadrants and ramp LUT" {
+    RomanEdge[8] edges;
+    RomanPath box;
+    box.attach(edges);
+    box.move_to(0, 0);
+    box.line_to(32, 0);
+    box.line_to(32, 32);
+    box.line_to(0, 32);
+    box.finish(true);
+
+    RomanStop[2] stops;
+    stops[0].offset = 0; stops[0].color = 0xffff0000u;
+    stops[1].offset = 1; stops[1].color = 0xff0000ffu;
+    RomanInk ink;
+    ink.stops = stops;
+    ink.conic = true;
+    ink.a = 1; ink.d = 1;
+    ink.e = -16; ink.f = -16;
+
+    u32[32 * 32] px;
+    RomanBounds clip;
+    clip.set(0, 0, 32, 32);
+    for (usize i = 0; i < 32 * 32; i++) { px[i] = 0u; }
+    roman_raster(px, 32, clip, box, ink, 0, 0, false, 0, false);
+
+    // +x (t ~= 0): near red; -x (t ~= 0.5): near purple; -y (t ~= 0.75): mostly blue.
+    let p_east = px[16 * 32 + 28];
+    let p_south = px[28 * 32 + 16];
+    let p_west = px[16 * 32 + 4];
+    let p_north = px[4 * 32 + 16];
+    assert(((p_east >> 16) & 255u) > 230u && (p_east & 255u) < 25u, "conic east red");
+    assert(((p_south >> 16) & 255u) > 170u && (p_south & 255u) > 50u, "conic south 0.25");
+    assert(((p_west >> 16) & 255u) > 110u && (p_west & 255u) > 110u, "conic west 0.5");
+    assert((p_north & 255u) > 170u && ((p_north >> 16) & 255u) < 85u, "conic north 0.75");
+}
+
+test "nested boolean clip tree evaluates (A union B) intersect (C union D)" {
+    RomanEdge[64] edges;
+    RomanPath p;
+    p.attach(edges);
+    // Root intersection: (A:[2..14, 2..14] U B:[18..30, 2..14]) & (C:[8..24, 2..14] U D:[2..10, 8..14])
+    p.clip_begin(true);
+      p.clip_begin(false);
+        p.operand(false);
+        p.move_to(2, 2); p.line_to(14, 2); p.line_to(14, 14); p.line_to(2, 14); p.finish(true);
+        p.operand(false);
+        p.move_to(18, 2); p.line_to(30, 2); p.line_to(30, 14); p.line_to(18, 14); p.finish(true);
+      p.clip_end();
+      p.clip_begin(false);
+        p.operand(false);
+        p.move_to(8, 2); p.line_to(24, 2); p.line_to(24, 14); p.line_to(8, 14); p.finish(true);
+        p.operand(false);
+        p.move_to(2, 8); p.line_to(10, 8); p.line_to(10, 14); p.line_to(2, 14); p.finish(true);
+      p.clip_end();
+    p.clip_end();
+    assert(p.ready(), "nested clip ready");
+
+    u32[32 * 16] px;
+    for (usize i = 0; i < 32 * 16; i++) { px[i] = 0u; }
+    RomanBounds clip;
+    clip.set(0, 0, 32, 16);
+    RomanInk ink;
+    ink.color = 0xffffffffu;
+    roman_raster(px, 32, clip, p, ink, 0, 0, false, 0, false);
+
+    assert(px[5 * 32 + 10] == 0xffffffffu, "A & C inside");
+    assert(px[5 * 32 + 20] == 0xffffffffu, "B & C inside");
+    assert(px[11 * 32 + 5] == 0xffffffffu, "A & D inside");
+    assert(px[5 * 32 + 5] == 0u, "A only (outside C|D)");
+    assert(px[5 * 32 + 16] == 0u, "C only (between A and B)");
+    assert(px[5 * 32 + 27] == 0u, "B only (outside C|D)");
+}
+
+test "edge-clamped box blur preserves solid colors and clamps borders" {
+    u8[16 * 12 * 4] px;
+    u8[16 * 12 * 4] tmp;
+    for (usize i = 0; i < 16 * 12; i++) {
+        px[i * 4] = 40; px[i * 4 + 1] = 120; px[i * 4 + 2] = 200; px[i * 4 + 3] = 255;
+    }
+    assert(roman_filter_clamp(&px[0], &tmp[0], 16, 12, 4, 5), "clamp blur ok");
+    for (usize i = 0; i < 16 * 12; i++) {
+        assert(px[i * 4] == 40 && px[i * 4 + 1] == 120 && px[i * 4 + 2] == 200 && px[i * 4 + 3] == 255, "solid preserved");
+    }
+    // Single-channel step edge stays monotonic and never fades to zero at border.
+    u8[8] a8; u8[8] t8;
+    for (usize i = 0; i < 8; i++) { a8[i] = i < 4 ? 200 : 40; }
+    assert(roman_filter_clamp(&a8[0], &t8[0], 8, 1, 1, 2), "a8 clamp ok");
+    assert(a8[0] == 200 && a8[7] == 40 && a8[3] > a8[4], "monotonic clamped step");
+}
+
+test "area box downsampling averages checkerboard without aliasing" {
+    u32[16 * 16] src;
+    for (usize y = 0; y < 16; y++) {
+        for (usize x = 0; x < 16; x++) {
+            src[y * 16 + x] = ((x + y) & 1) == 0 ? 0xffffffffu : 0xff000000u;
+        }
+    }
+    RomanImage img;
+    assert(img.attach(src, 16, 16, 16), "attach checkerboard");
+    u32[4] row;
+    img.sample_area_row(&row[0], 0, 0, 4, 0, 0, 4, 4, 255u);
+    for (usize i = 0; i < 4; i++) {
+        let r = (row[i] >> 16) & 255u;
+        let g = (row[i] >> 8) & 255u;
+        let b = row[i] & 255u;
+        assert((row[i] >> 24) == 255u && r >= 127u && r <= 128u && g == r && b == r, "uniform mid-gray");
+    }
+}
+
+test "RGB565 and RGBA8888 row format conversions with Bayer dithering" {
+    u32[8] src;
+    src[0] = 0xffff0000u; // pure red
+    src[1] = 0xff00ff00u; // pure green
+    src[2] = 0xff0000ffu; // pure blue
+    src[3] = 0xffffffffu; // white
+    src[4] = 0xff000000u; // black
+    src[5] = 0x80402010u; // premul 50% alpha
+    src[6] = 0xff808080u;
+    src[7] = 0xff848484u;
+
+    u16[8] rgb565;
+    u16[8] swapped;
+    roman_argb_to_rgb565(&rgb565[0], &src[0], 8, 0, 0, false, false);
+    assert(rgb565[0] == 0xf800u && rgb565[1] == 0x07e0u && rgb565[2] == 0x001fu, "primaries rgb565");
+    assert(rgb565[3] == 0xffffu && rgb565[4] == 0x0000u, "bw rgb565");
+    roman_argb_to_rgb565(&swapped[0], &src[0], 8, 0, 0, true, false);
+    assert(swapped[0] == 0x00f8u && swapped[2] == 0x1f00u, "byte swap");
+
+    u32[8] back;
+    roman_rgb565_to_argb(&back[0], &swapped[0], 8, true);
+    assert(back[0] == 0xffff0000u && back[1] == 0xff00ff00u && back[2] == 0xff0000ffu && back[3] == 0xffffffffu, "roundtrip");
+
+    // Bayer dithering on mid-tone value produces two adjacent quantized levels across 4x4 grid.
+    u32[4] flat;
+    for (usize i = 0; i < 4; i++) { flat[i] = 0xff848284u; }
+    u16[4] dith;
+    roman_argb_to_rgb565(&dith[0], &flat[0], 4, 0, 0, false, true);
+    assert(dith[0] != dith[1], "bayer dithering varies across adjacent pixels");
+
+    // RGBA8888 premul & unpremul.
+    u8[32] rgba;
+    roman_argb_to_rgba8888(&rgba[0], &src[0], 6, false);
+    assert(rgba[0] == 255 && rgba[1] == 0 && rgba[2] == 0 && rgba[3] == 255, "rgba red");
+    assert(rgba[20] == 0x40 && rgba[21] == 0x20 && rgba[22] == 0x10 && rgba[23] == 0x80, "rgba premul");
+    roman_argb_to_rgba8888(&rgba[0], &src[0], 6, true);
+    assert(rgba[20] == 128 && rgba[21] == 64 && rgba[22] == 32 && rgba[23] == 128, "rgba unpremul");
+}
+
+test "fractional area downsampling integrates non-integer ratios smoothly" {
+    // 10x10 split vertically: left 5 cols black, right 5 cols white -> downscale to 4x4 (2.5x).
+    // Pixel 0 covers [0..2.5] (black), pixel 1 covers [2.5..5.0] (black),
+    // pixel 2 covers [5.0..7.5] (white), pixel 3 covers [7.5..10.0] (white).
+    // Now shift split to col 3 (left 3 black, right 7 white): pixel 1 covers [2.5..5.0] = 0.5 black + 2.0 white => 80% white (~204).
+    u32[10 * 10] src;
+    for (usize y = 0; y < 10; y++) {
+        for (usize x = 0; x < 10; x++) {
+            src[y * 10 + x] = x < 3 ? 0xff000000u : 0xffffffffu;
+        }
+    }
+    RomanImage img;
+    assert(img.attach(src, 10, 10, 10), "attach 10x10");
+    u32[4] row;
+    img.sample_area_row(&row[0], 0, 1, 4, 0, 0, 4, 4, 255u);
+    assert((row[0] & 255u) == 0u, "pixel 0 pure black");
+    let p1 = row[1] & 255u;
+    assert(p1 >= 202u && p1 <= 206u, "pixel 1 exact 80% fractional coverage");
+    assert((row[2] & 255u) == 255u && (row[3] & 255u) == 255u, "pixels 2-3 pure white");
+}
+
+test "Mitchell-Netravali bicubic upsampling preserves solids and premul invariant" {
+    // 4x4 image with sharp opaque-to-transparent step to exercise negative cubic lobes.
+    u32[4 * 4] src;
+    for (usize y = 0; y < 4; y++) {
+        for (usize x = 0; x < 4; x++) {
+            src[y * 4 + x] = x < 2 ? 0x00000000u : 0xff4080f0u;
+        }
+    }
+    RomanImage img;
+    assert(img.attach(src, 4, 4, 4), "attach 4x4");
+    u32[16] row;
+    img.sample_cubic_row(&row[0], 0, 8, 16, 0, 0, 16, 16, 255u);
+    assert(row[0] == 0x00000000u, "far left transparent");
+    assert(row[15] == 0xff4080f0u, "far right exact solid");
+    for (usize i = 0; i < 16; i++) {
+        let a = row[i] >> 24;
+        let r = (row[i] >> 16) & 255u;
+        let g = (row[i] >> 8) & 255u;
+        let b = row[i] & 255u;
+        assert(r <= a && g <= a && b <= a, "bicubic preserves premul invariant");
+    }
+}
+
+test "ordered Bayer gradient dithering breaks 8-bit banding and conic seam AA blends" {
+    // Subtle dark gradient from 0x10 to 0x12 across 64 px: dithered rows vary spatially.
+    RomanStop[2] stops;
+    stops[0].offset = 0; stops[0].color = 0xff101010u;
+    stops[1].offset = 1; stops[1].color = 0xff121212u;
+    RomanInk ink;
+    ink.stops = stops;
+    f32 step = 1.0 / 64.0;
+    ink.a = step;
+    ink.dither = true;
+    u32[64] r0; u32[64] r1;
+    roman_sample_strip(ink, &r0[0], 0, 0, 64);
+    roman_sample_strip(ink, &r1[0], 0, 1, 64);
+    i32 diff_count = 0;
+    for (usize i = 0; i < 64; i++) {
+        if r0[i] != r1[i] { diff_count++; }
+        let b = r0[i] & 255u;
+        assert(b >= 0x10u && b <= 0x12u, "dither stays bounded");
+    }
+    assert(diff_count > 0, "bayer dither breaks banding across rows");
+
+    // Conic gradient with sharp red->blue discontinuity at angle 0 blends across the seam
+    // when the 0-deg ray passes through row y=16 (center at y=16.5 -> v=0 -> ~50/50 blend).
+    RomanStop[2] cstops;
+    cstops[0].offset = 0; cstops[0].color = 0xffff0000u;
+    cstops[1].offset = 1; cstops[1].color = 0xff0000ffu;
+    RomanInk cink;
+    cink.stops = cstops;
+    cink.conic = true;
+    cink.a = 1; cink.d = 1;
+    cink.e = -16; cink.f = -16.35;
+    u32[513] ramp;
+    assert(roman_gradient_ramp(cink, &ramp[0]), "conic ramp");
+    u32[32] crow;
+    roman_sample_strip_ramp(cink, &ramp[0], &crow[0], 0, 16, 32);
+    let seam_px = crow[28];
+    let sr = (seam_px >> 16) & 255u;
+    let sb = seam_px & 255u;
+    assert(sr > 40u && sb > 40u, "conic seam AA blends red and blue along 0-deg boundary");
 }

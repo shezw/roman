@@ -88,6 +88,34 @@ pub struct RomanPath {
         self.next_rule = even_odd ? 2 : 1;
     }
 
+    // Emit a nested boolean clip group marker (rule == 3: head 1=push union, 2=push inter, 3=pop).
+    priv fn emit_clip_marker(u8 code) {
+        self.finish();
+        if self.invalid { return; }
+        if self.count >= 8192 { self.count = 8193; self.invalid = true; return; }
+        if self.count < self.edges.len {
+            let i = self.count;
+            self.edges[i].x = 0;
+            self.edges[i].y = 0;
+            self.edges[i].u = 0;
+            self.edges[i].v = 0;
+            self.edges[i].implicit = true;
+            self.edges[i].head = code;
+            self.edges[i].tail = false;
+            self.edges[i].rule = 3;
+        }
+        self.count++;
+        self.first = self.count;
+    }
+
+    fn clip_begin(bool intersection) {
+        self.emit_clip_marker(intersection ? 2 : 1);
+    }
+
+    fn clip_end() {
+        self.emit_clip_marker(3);
+    }
+
     fn move_to(f32 x, f32 y) {
         if !coordinate(x) || !coordinate(y) { self.invalid = true; return; }
         self.finish();
@@ -95,6 +123,35 @@ pub struct RomanPath {
         self.y = y;
         self.mx = x;
         self.my = y;
+    }
+
+    // Native quadratic Bezier subdivision (chord error <= 0.0625 px per axis).
+    fn quad_to(f32 cx, f32 cy, f32 x, f32 y) {
+        if self.invalid { return; }
+        if !coordinate(cx) || !coordinate(cy) || !coordinate(x) || !coordinate(y) {
+            self.invalid = true;
+            return;
+        }
+        let x0 = self.x;
+        let y0 = self.y;
+        f32 k = magnitude(x0 - 2 * cx + x);
+        let ky = magnitude(y0 - 2 * cy + y);
+        if ky > k { k = ky; }
+        i32 n = 1;
+        if 4 * k > 1 {
+            f32 root = __builtin_sqrtf(4 * k);
+            n = root as <i32>;
+            if (n * n) as <f32> < 4 * k { n++; }
+            if n > 8192 { n = 8192; }
+        }
+        let inv_n = 1 / (n as <f32>);
+        for (i32 i = 1; i < n; i++) {
+            let t = (i as <f32>) * inv_n;
+            f32 s = 1 - t;
+            self.line_to(s * s * x0 + 2 * s * t * cx + t * t * x,
+                         s * s * y0 + 2 * s * t * cy + t * t * y);
+        }
+        self.line_to(x, y);
     }
 
     // The second derivative of a cubic is linear. Its endpoint bound

@@ -37,6 +37,27 @@ fn main() {
 
 ## 独立使用
 
+### C11 单文件 / CMake 接入（无需 CX 工具链）
+
+仓库 [dist/](dist) 目录提供预先生成的零依赖 C11 单文件发行包（由 `scripts/dist.sh` 生成，无需安装 CX 编译器或运行库头文件）：
+
+- `dist/roman.h` + `dist/roman_amalgamation.c`：完整 2D 引擎（自动启用 ARM NEON 或 x86/x86-64 SSE2/SSSE3）。
+- `dist/roman.h` + `dist/roman_lite_amalgamation.c`：轻量 MCU 档位（`ROMAN_LITE`，Cortex-M4 `-Oz` 下 `.text` 仅 **6,964 B**，零双精度软浮点、零 `libm`）。
+
+```sh
+# 方式 1：直接 C11 编译运行示例（无外部依赖）
+cc -std=c11 -O2 -Idist examples/c_quickstart.c dist/roman_amalgamation.c -lm -o quickstart
+./quickstart
+
+# 方式 2：独立 CMake 构建（add_subdirectory 后直接链接 roman）
+cmake -S . -B build/standalone -DROMAN_BUILD_EXAMPLES=ON
+cmake --build build/standalone
+```
+
+CMake 选项：`ROMAN_LITE=ON`（轻量 MCU 档位）、`ROMAN_ENABLE_SIMD=OFF`（强制纯标量）、`ROMAN_USE_AMALGAMATION=OFF`（从 CX 源码实时编译）。
+
+### CX 源码与完整验证
+
 从本仓库根目录运行 `cxc test . --release`。安装 [CX 工具链](https://github.com/shezw/cx_toolchain) 后，可用 `./verify.sh` 运行完整验证。脚本优先使用 CX 开发树中的编译器，也可显式传入 `CXC` 和 `ROMAN_RUNTIME`。下文的 `libs/roman` 指本仓库在 CX 开发树中的位置。
 
 集成 [Aster](https://github.com/shezw/Aster) 时，设置 `ASTER_ROMAN_ROOT` 为本仓库根目录，`ROMAN_CXC` 指向编译器可执行文件，`ROMAN_RUNTIME` 指向包含 `cx_runtime.h` 的目录。
@@ -60,20 +81,22 @@ flowchart TD
     P --> M["Composite · 混合、遮罩与滤波"]
     B --> M
     M --> X["CX 标量实现"]
-    M --> N["Platform · AArch64 / ARMv7 NEON"]
-    X --> D["调用方的 ARGB32 / A8 缓冲"]
+    M --> N["Platform · ARM NEON / x86 SSE2"]
+    M --> H["Accel · 可选 2D 硬件委托钩子"]
+    X --> D["调用方的 ARGB32 / RGB565 / RGBA8888 / A8 缓冲"]
     N --> D
+    H --> D
 ```
 
 | 层 | 源码和约定 |
 |---|---|
 | 画布 | [Canvas](src/roman/canvas.cx) 管理借用的像素、行距与裁剪。直接画图无需场景对象。 |
-| 几何 | [Geometry](src/roman/geometry) 定义框、半径、轮廓、曲线细分与虚线。 |
-| 栅格化 | [Raster](src/roman/raster) 为矩形和圆角提供专用覆盖率计算，通用路径走边表扫描。 |
-| 取色 | [Paint](src/roman/paint) 按设备坐标采样。渐变色标用直通 ARGB，先插值再预乘。水平渐变在垂直方向复用同一色带。 |
-| 合成 | [Composite](src/roman/composite) 实现 Porter–Duff、混合、遮罩、矩阵和卷积。 |
+| 几何 | [Geometry](src/roman/geometry) 定义框、半径、轮廓、二次/三次曲线细分、虚线与描边转填充展开（`MITER`/`BEVEL`/`ROUND` 连接与非等比仿射笔刷）。 |
+| 栅格化 | [Raster](src/roman/raster) 为矩形和圆角提供专用覆盖率计算，通用路径走边表扫描，并支持最多 16 层布尔嵌套裁剪树。 |
+| 取色 | [Paint](src/roman/paint) 按设备坐标采样：线性、双圆径向、锥形（Conic）渐变，双线性/最近邻/盒式面积降采样纹理与透视投影。 |
+| 合成 | [Composite](src/roman/composite) 实现 Porter–Duff、混合、遮罩、颜色矩阵、透明边界与夹紧边界盒式模糊、以及 `RGB565`（含 4×4 Bayer 有序抖动）/`RGBA8888` 行转换。 |
 | 场景 | [Scene](src/roman/scene.cx) 管理调用方提供的矩形序列和脏块。Aster 保留自己的场景树，复用 [Tiles](src/roman/scene/tiles.cx) 的遍历算法。 |
-| 平台 | [C 接口](c/roman.c) 在小端 AArch64 与 ARMv7 上对适用的行和滤波调用 [NEON](c/platform/neon.h)。尾部、其他平台和独立 CX 程序走标量。CMake 可用 `-DROMAN_ENABLE_NEON=OFF` 关掉这组内核。 |
+| 平台 | [C 接口](c/roman.c) 通过 [simd.h](c/platform/simd.h) 在小端 AArch64 / ARMv7 上调用 [NEON](c/platform/neon.h)，在 x86 / x86-64 上调用 [SSE2/SSSE3](c/platform/sse2.h)；同时提供无锁条带并行切分（`roman_slice_band` / `roman_slice_clip`）与无状态 2D 硬件委托钩子（`RomanAccelOps`）。CMake 可用 `-DROMAN_ENABLE_SIMD=OFF` 关掉 SIMD。 |
 
 `import roman.scene;` 可单独引入保留式矩形层。提供按绘制顺序排列的 `RomanItem[]`、每个 128 × 64 块一字节的脏标记和不透明底色。首次 `render()` 重绘全部块，`put(index, box, argb)` 标记旧框与新框，下一次 `render()` 按原顺序重画相交项并返回块数。透明色移除该项。跨过未受影响的块时跳过中间区域。[移动与遮挡测试](tests/layers_test.cx)覆盖这一行为。
 
@@ -129,19 +152,19 @@ frame.fill(arch, 0x80ff6036u);
 
 | 环节 | Roman 提供的能力 | 调用方负责 |
 |---|---|---|
-| 几何与覆盖率 | 直线、三次曲线、闭合轮廓、非零与奇偶填充、抗锯齿、裁剪、圆连接、三种线帽和连续虚线 | 场景树、坐标映射、工作区复用 |
-| 取色 | 实色、线性与双圆径向渐变、仿射纹理、透视逆映射、最近邻和双线性采样、按轴平铺 | 解码、资源缓存、颜色空间选择 |
+| 几何与覆盖率 | 直线、二次/三次贝塞尔曲线、闭合轮廓、非零与奇偶填充、抗锯齿、16 层嵌套布尔裁剪树、描边展开（`MITER`/`BEVEL`/`ROUND` + `miter_limit` + `BUTT`/`ROUND`/`SQUARE` + 非等比 2×2 仿射变换）和连续虚线 | 场景树、坐标映射、工作区复用 |
+| 取色 | 实色、线性/双圆径向/锥形（Conic，含 0° 接缝解析抗锯齿）渐变（支持 4×4 Bayer 空间抖动消色带）、仿射纹理、透视逆映射、最近邻/双线性/精确分数覆盖面积降采样（`roman_draw_image_area`）/4×4 Mitchell-Netravali 双三次上采样（`roman_draw_image_cubic`）、按轴平铺 | 解码、资源缓存、颜色空间选择 |
 | 合成 | 12 种 Porter–Duff 操作、饱和加法、[15 种混合模式](src/roman/composite/modes.cx)，含色相、饱和度、颜色、明度 | 确定绘制顺序和隔离组范围 |
-| 遮罩与滤波 | A8 字形覆盖、遮罩着色与反相、原地提取 alpha、可分离卷积、滑动窗口盒式模糊、4 × 5 RGBA 颜色矩阵 | 字体选择和排版、滤波半径、核系数、临时缓冲 |
-| 交付 | 写入带行距的外部缓冲，支持局部重绘 | 窗口系统、屏幕提交和硬件合成 |
+| 遮罩与滤波 | A8 字形覆盖、遮罩着色与反相、原地提取 alpha、可分离卷积、透明外扩与边缘夹紧（`roman_filter_clamp`）盒式模糊、SIMD 加速 4 × 5 RGBA 颜色矩阵 | 字体选择和排版、滤波半径、核系数、临时缓冲 |
+| 并行与交付 | 写入带行距的外部缓冲，支持局部重绘、无锁多线程条带切分（`roman_slice_band`/`roman_slice_clip`）、可选 2D 硬件委托（`RomanAccelOps`）及 `RGB565`（含 Bayer 抖动与字节序交换）/`RGBA8888` 行输出 | 线程池调度、窗口系统、屏幕提交和硬件合成 |
 
 `roman_composite_row` 先合成，再按裁剪覆盖率与原目标插值。例如透明源执行 COPY 时，覆盖一半的像素保留原颜色和透明度的一半。`roman_layer_row` 接收已经绘制好的隔离层，把遮罩和组透明度作用于整层，再与下层混合。重叠子元素只受一次组透明度影响。
 
 `roman_pattern_row` 使用设备像素到单位纹理的逆变换。横向和纵向平铺可以独立开关。有限边界穿过像素时，在像素方形内裁剪并计算面积。`roman_filter` 接受相同大小、互不重叠的两个紧密缓冲，支持 A8 和四通道。核权重为总和 65,536 的非负整数，传入空核时使用滑动窗口。半径上限为 1,024，图像外取透明。分块滤波时，调用方需为每一轮滤波保留足够的邻域。
 
-通用 2D 还需要补齐尖角和斜角连接、非等比变换下的描边、混合嵌套裁剪。面向低位宽屏幕，RGB565 的转换和抖动适合放在输出阶段。DOM、字体排版、窗口管理、PDF 和打印不进入像素核心。
+DOM、字体排版、窗口管理、PDF 和打印不进入像素核心。
 
-[合成和遮罩](src/roman/composite/blend.cx) · [图案采样](src/roman/paint/pattern.cx) · [滤波](src/roman/composite/filter.cx) · [C 接口约定](c/roman.h)
+[合成和遮罩](src/roman/composite/blend.cx) · [格式转换](src/roman/composite/format.cx) · [描边展开](src/roman/geometry/stroke.cx) · [图案采样](src/roman/paint/pattern.cx) · [滤波](src/roman/composite/filter.cx) · [C 接口约定](c/roman.h)
 
 ## 验证
 
@@ -155,13 +178,15 @@ bash libs/roman/verify.sh
 
 第三条使用 Clang 和 LLVM 工具，执行发布版、ASan／UBSan、无堆检查、样图核对和 Cortex-M4 交叉编译。产物在 `libs/roman/build/`，可给脚本传入其他输出目录。macOS 上用 `sips -s format png libs/roman/build/aqueduct.ppm --out libs/roman/build/aqueduct.png` 转为 PNG。
 
-2026-12-28，macOS arm64，cxc2 v0.2，Apple Clang 21.0.0。
+2026-12-29，macOS arm64（含 Rosetta x86-64），cxc3，Apple Clang 21.0.0。
 
-- [3 组场景与投影用例](tests/layers_test.cx)覆盖脏块、混合端点、渐变透明度和透明边界。另有 [NEON 对照](tests/platform.c)在 AArch64 与 ARMv7 上比较 28 种操作、不同尾长和透明度、裁剪盒填充、四点采样、Q16 卷积及盒式模糊。
-- [18 组用例](tests/roman_test.cx)通过，覆盖行尾哨兵、截短缓冲、无效重绑、预乘透明叠加、分数裁剪、极值半径、图像采样、边框、折线、路径绕数、工作区不足、分区接缝、图层混合、A8、滤波、有限图案和虚线相位。
+- [3 组场景与投影用例](tests/layers_test.cx)覆盖脏块、混合端点、渐变透明度和透明边界。另有 [SIMD 对照测试](tests/platform.c)在 ARM NEON、x86-64 SSE2+SSSE3、x86-64 纯 SSE2 及纯标量 4 种构建下验证全部 28 种合成操作、尾长/透明度、裁剪盒填充、双线性缩放贴图、渐变采样、投影着色（`roman_tint_row`）、3D 透视投影、Q16/盒式/夹紧边界模糊、4×5 颜色矩阵、RGB565（含 Bayer 抖动）、RGBA8888、无锁条带并行一致性与 `RomanAccelOps` 硬件委托回退。
+- [28 组核心用例](tests/roman_test.cx)通过（Release + ASan/UBSan），覆盖基础图形、路径、虚线、二次贝塞尔、描边展开（MITER/BEVEL/ROUND/非等比变换）、锥形渐变及接缝抗锯齿、渐变 4×4 Bayer 抖动、16 层嵌套布尔裁剪、边缘夹紧盒式模糊、精确分数覆盖面积降采样、Mitchell-Netravali 双三次上采样与 RGB565/RGBA8888 转换。
+- [独立 C11 发行测试](examples/c_quickstart.c)在零 CX 头文件路径、`-Wall -Wextra -Werror` 下直接编译 `dist/roman_amalgamation.c` 与 CMake 独立构建均通过。
 - [独立参考](tests/reference.cx)逐点判断椭圆并逐通道计算合成。固定种子 512 组，59,904 个有效像素及 13,824 个行尾位置全部匹配。另有 256 组边框用例逐个采样点判断内外轮廓，覆盖非对称圆角、分数裁剪和半透明底色。两种构建的 960 × 540 样图原始输出一致，并通过固定摘要核对。
-- 单卡换色和移动连续 60 帧，局部重绘与整帧重绘逐像素一致。发布版另测 5 批，每批 20,000 次，单次更新 CPU 时间分别为 3.316、2.963、2.913、3.019、2.862 µs，中位数 2.963 µs。包含脏区计算、背景、三个图元及校验采样。未运行 Aster 框架、文字、提交或显示，不能据此推算整页加速。
-- Cortex-M4 硬浮点目标，`-Oz`，单编译单元保留导出辅助函数，关闭类型表和下标检查，使用 `-fno-math-errno` 直接生成硬件开方指令。`.text` 38,930 B，`.rodata` 112 B，`.ARM.exidx` 1,952 B，`.data` 20 B。图案和虚线使用双精度坐标或相位，全量目标文件引用 `floor`、ARM 双精度运算及内存辅助函数。这些库函数的最终体积与板端耗时尚未计入。
+- Cortex-M4 硬浮点目标（`-Oz`，关闭类型表和下标检查，`-fno-math-errno`）：
+  - **全量核心**：`.text` 46,176 B，`.rodata` 176 B，`.ARM.exidx` 2,288 B，`.data` 20 B；`roman_raster` 静态栈帧 2,192 B。
+  - **轻量 MCU 档位（`ROMAN_LITE`，`dist/roman_lite_amalgamation.c`）**：`.text` **6,964 B**（`< 7 KiB`，含圆角矩形/边框/折线/A8 字形墨水/RGB565 抖动/RGBA8888/分块与完整 C API），**零 `__aeabi_d*` 双精度软浮点、零 `floor` / `libm` 符号**。
 - 仅对原圆角填充路径，按 Clang 的 `.su` 和调用指令，圆角路径 `rect → fill → draw → blend → roman_span` 栈帧合计 56 + 136 + 224 + 56 + 24 = 496 B，已含上述 128 B。此值是静态估算，不含调用方、目标像素、中断或外部运行库，尚未测板上峰值。
 
 ## 路径

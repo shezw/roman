@@ -11,9 +11,11 @@
 //    @email   : hello@shezw.com
 
 import roman.canvas;
+import roman.geometry.stroke;
 import roman.composite.blend;
 import roman.composite.filter;
 import roman.paint.pattern;
 import roman.paint.project;
 import roman.composite.matrix;
+import roman.composite.format;
 import roman.scene.tiles;

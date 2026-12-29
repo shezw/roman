@@ -5,7 +5,7 @@
 #include <string.h>
 #include "../c/roman.c"
 
-#ifdef ROMAN_NEON
+#ifdef ROMAN_SIMD
 static uint32_t seed=46327;
 static uint32_t next_word(void)
 {
@@ -86,6 +86,36 @@ static void rows(void)
         Cx_Roman__fill(&view,&shape,col);
         assert(!memcmp(ba,bb,sizeof ba));
     }
+    /* Verify scaled bilinear image draw SIMD vs scalar bit-for-bit (both sw<=255 and sw>255). */
+    uint32_t isrc[24*18], ia[64*48], ib[64*48];
+    for(size_t i=0;i<24*18;i++)isrc[i]=roman_premultiply((i&3)?(0xff000000u|(next_word()&0xffffffu)):next_word());
+    for(int t=0;t<4;t++){
+        for(size_t i=0;i<64*48;i++)ia[i]=ib[i]=roman_premultiply(next_word());
+        RomanWindow clip={2.0f,1.5f,61.5f,46.0f};
+        RomanWindow area=t<2?(RomanWindow){3.25f,2.75f,58.5f,43.25f}
+                            :(RomanWindow){3.25f,2.75f,27.25f,20.75f};
+        uint8_t opq=(t&1)?173:255;
+        roman_draw_image((RomanTarget){ia,64,48,64},clip,(RomanTarget){isrc,24,18,24},area,opq,false);
+        Cx_Roman view=view_of((RomanTarget){ib,64,48,64},clip);
+        Cx_RomanImage im={0};
+        Cx_RomanImage__attach(&im,(CxMutSlice_u32){isrc,24*18},24,18,24);
+        Cx_Roman__image(&view,&im,area.left,area.top,area.right-area.left,area.bottom-area.top,opq,false);
+        assert(!memcmp(ia,ib,sizeof ia));
+    }
+    static uint32_t wsrc[300*8], wa[160*12], wb[160*12];
+    for(size_t i=0;i<300*8;i++)wsrc[i]=roman_premultiply((i&7)?(0xff000000u|(next_word()&0xffffffu)):next_word());
+    for(int t=0;t<2;t++){
+        for(size_t i=0;i<160*12;i++)wa[i]=wb[i]=roman_premultiply(next_word());
+        RomanWindow clip={1.0f,1.0f,158.0f,11.0f};
+        RomanWindow area={2.25f,t?1.0f:1.35f,154.5f,t?9.0f:10.65f};
+        uint8_t opq=t?255:190;
+        roman_draw_image((RomanTarget){wa,160,12,160},clip,(RomanTarget){wsrc,300,8,300},area,opq,false);
+        Cx_Roman view=view_of((RomanTarget){wb,160,12,160},clip);
+        Cx_RomanImage im={0};
+        Cx_RomanImage__attach(&im,(CxMutSlice_u32){wsrc,300*8},300,8,300);
+        Cx_Roman__image(&view,&im,area.left,area.top,area.right-area.left,area.bottom-area.top,opq,false);
+        assert(!memcmp(wa,wb,sizeof wa));
+    }
 }
 static void filters(void)
 {
@@ -105,7 +135,124 @@ static void filters(void)
         memset(weights,0,sizeof weights);
     }
     assert(!roman_filter(a,tmp,19,27,4,2,weights));
-#ifdef __aarch64__
+    /* Edge-clamped box blur NEON vs scalar. */
+    for(unsigned r=0;r<=32;r=r<8?r+1:2*r){
+        for(size_t i=0;i<sizeof a;i++)a[i]=b[i]=next_word()>>24;
+        assert(roman_filter_clamp(a,tmp,19,27,4,r));
+        assert(roman_scalar_filter_clamp(b,tmp,19,27,4,r));
+        assert(!memcmp(a,b,sizeof a));
+    }
+    /* Color matrix NEON vs scalar (opaque + translucent + tail). */
+    float mat[20]={
+        1.25f,-0.15f,-0.10f,0.0f,0.02f,
+       -0.10f, 1.20f,-0.10f,0.0f,0.01f,
+       -0.12f,-0.08f, 1.30f,0.0f,-0.01f,
+        0.0f,  0.0f,  0.0f, 0.9f, 0.05f
+    };
+    uint32_t ma[53],mb[53];
+    for(int n=1;n<53;n++){
+        for(int i=0;i<53;i++)ma[i]=mb[i]=roman_premultiply((i&3)?(0xff000000u|(next_word()&0xffffffu)):next_word());
+        roman_matrix(ma,n,mat);
+        roman_scalar_matrix(mb,n,mat);
+        for(int i=0;i<53;i++){
+            for(int s=0;s<32;s+=8){
+                int d=(int)((ma[i]>>s)&255u)-(int)((mb[i]>>s)&255u);
+                assert(d>=-1 && d<=1);
+            }
+        }
+    }
+    /* RGB565 SIMD vs scalar (little-endian + byte-swapped, dither=false & dither=true). */
+    uint16_t r5a[53],r5b[53];
+    for(int sw=0;sw<2;sw++){
+        for(int dith=0;dith<2;dith++){
+            for(int n=1;n<53;n++){
+                for(int i=0;i<53;i++)ma[i]=next_word();
+                roman_argb_to_rgb565(r5a,ma,n,n&3,(n>>1)&3,sw!=0,dith!=0);
+                roman_scalar_argb_to_rgb565(r5b,ma,n,n&3,(n>>1)&3,sw!=0,dith!=0);
+                assert(!memcmp(r5a,r5b,(size_t)n*sizeof(uint16_t)));
+            }
+        }
+    }
+    /* RGBA8888 SIMD vs scalar (premul + unpremul on opaque and translucent rows). */
+    uint8_t ra8[53*4], rb8[53*4];
+    for(int unpre=0;unpre<2;unpre++){
+        for(int n=1;n<53;n++){
+            for(int i=0;i<53;i++)ma[i]=roman_premultiply((i&7)?(0xff000000u|(next_word()&0xffffffu)):next_word());
+            roman_argb_to_rgba8888(ra8,ma,n,unpre!=0);
+            roman_scalar_argb_to_rgba8888(rb8,ma,n,unpre!=0);
+            assert(!memcmp(ra8,rb8,(size_t)n*4));
+        }
+    }
+    /* roman_over_row SIMD vs scalar (opaque, transparent, translucent, opacity<255). */
+    uint32_t oa[53], ob[53], os[53];
+    for(int n=1;n<53;n++){
+        for(int mode=0;mode<4;mode++){
+            uint32_t opq=mode==3?173u:255u;
+            for(int i=0;i<53;i++){
+                oa[i]=ob[i]=roman_premultiply(next_word());
+                os[i]=mode==0?(0xff000000u|(next_word()&0xffffffu)):mode==1?0u:roman_premultiply(next_word());
+            }
+            roman_over_row(oa,os,n,opq);
+            roman_scalar_over_row(ob,os,n,opq);
+            assert(!memcmp(oa,ob,(size_t)n*4));
+        }
+    }
+    /* roman_tint_row SIMD vs scalar (behind, inverse, integer and subpixel phases). */
+    uint8_t tm[(53+2)*3];
+    for(size_t i=0;i<sizeof tm;i++)tm[i]=(uint8_t)(next_word()>>24);
+    for(int behind=0;behind<2;behind++)for(int inv=0;inv<2;inv++)for(int sub=0;sub<2;sub++){
+        uint32_t fx=sub?37u:0u, fy=sub?53u:0u;
+        for(int n=1;n<53;n++){
+            for(int i=0;i<53;i++)oa[i]=ob[i]=roman_premultiply(next_word());
+            uint32_t col=0x9a336699u;
+            roman_tint_row(oa,n,tm,55,fx,fy,inv!=0,behind!=0,col);
+            roman_scalar_tint_row(ob,n,tm,55,fx,fy,inv!=0,behind!=0,col);
+            assert(!memcmp(oa,ob,(size_t)n*4));
+        }
+    }
+    /* roman_sample_strip_ramp SIMD vs scalar (radial fr=0/fr>0/2-circle, linear 3-stop, vertical linear, 2-stop). */
+    Cx_RomanStop gstops[3]={{0.0f,0xffff5f6du},{0.5f,0x99ffc371u},{1.0f,0xff38bdf8u}};
+    Cx_RomanStop lstops[2]={{0.0f,0xff112233u},{1.0f,0xffeef4ffu}};
+    uint32_t gramp[513];
+    for(int kind=0;kind<6;kind++){
+        Cx_RomanInk ink={0};
+        if(kind<3){
+            ink.stops=(CxMutSlice_RomanStop){gstops,3};
+            ink.radial=true;
+            ink.a=1.0f/40.0f; ink.d=1.0f/40.0f; ink.e=-0.6f; ink.f=-0.4f;
+            if(kind==1){ ink.fr=0.25f; }
+            if(kind==2){ ink.fx=0.25f; ink.fy=-0.15f; ink.fr=0.2f; }
+            assert(roman_gradient_ramp(&ink,gramp));
+        }else if(kind<5){
+            ink.stops=(CxMutSlice_RomanStop){gstops,3};
+            ink.a=kind==3?(1.0f/45.0f):0.0f; ink.c=1.0f/60.0f; ink.e=-0.1f;
+            assert(roman_gradient_ramp(&ink,gramp));
+        }else{
+            ink.stops=(CxMutSlice_RomanStop){lstops,2};
+            ink.a=1.0f/45.0f; ink.c=1.0f/60.0f; ink.e=-0.1f;
+        }
+        uint32_t *rmp=kind<5?gramp:NULL;
+        for(int n=1;n<53;n++){
+            roman_sample_strip_ramp(&ink,rmp,oa,3,7,n);
+            roman_scalar_sample_strip_ramp(&ink,rmp,ob,3,7,n);
+            for(int i=0;i<n;i++){
+                for(int s=0;s<32;s+=8){
+                    int d=(int)((oa[i]>>s)&255u)-(int)((ob[i]>>s)&255u);
+                    assert(d>=-1 && d<=1);
+                }
+            }
+        }
+    }
+    /* roman_project_row SIMD vs scalar (3D homography with interior + boundary + outside). */
+    uint32_t psrc[32*24];
+    for(size_t i=0;i<32*24;i++)psrc[i]=roman_premultiply(next_word());
+    double pinv[9]={0.92,0.08,-2.0,-0.06,0.94,-1.5,0.002,-0.001,1.0};
+    for(int n=1;n<53;n++){
+        roman_project_row(oa,n,psrc,32,24,32,pinv,0,10);
+        roman_scalar_project_row(ob,n,psrc,32,24,32,pinv,0,10);
+        assert(!memcmp(oa,ob,(size_t)n*4));
+    }
+#if defined(ROMAN_NEON) && defined(__aarch64__)
     for(int t=0;t<256;t++){
         float dx=(float)(t%33)/32.0f, dy=(float)((t*7)%17)/16.0f;
         uint32_t p0=next_word(), p1=next_word(), p2=next_word(), p3=next_word();
@@ -114,13 +261,94 @@ static void filters(void)
 #endif
 }
 #endif
+
+static bool mock_clear_hit(void *u, RomanTarget d, int x, int y, int w, int h, uint32_t p)
+{
+    int *hits=(int *)u; (*hits)++;
+    for(int j=y;j<y+h;j++)for(int i=x;i<x+w;i++)d.pixels[(size_t)j*d.stride+i]=p;
+    return true;
+}
+static bool mock_clear_miss(void *u, RomanTarget d, int x, int y, int w, int h, uint32_t p)
+{
+    (void)d;(void)x;(void)y;(void)w;(void)h;(void)p;
+    int *hits=(int *)u; (*hits)++;
+    return false;
+}
+static bool mock_blit_hit(void *u, RomanTarget d, int dx, int dy,
+                          RomanTarget s, int sx, int sy, int w, int h, uint8_t opq)
+{
+    int *hits=(int *)u; (*hits)++;
+    for(int j=0;j<h;j++)
+        roman_blend_row(d.pixels+(size_t)(dy+j)*d.stride+dx,
+                        s.pixels+(size_t)(sy+j)*s.stride+sx,w,opq);
+    return true;
+}
+static bool mock_blur_hit(void *u, uint8_t *p, uint8_t *t, size_t w, size_t h, size_t ch, size_t r, bool clamp)
+{
+    int *hits=(int *)u; (*hits)++;
+    return clamp ? roman_filter_clamp(p,t,w,h,ch,r) : roman_filter(p,t,w,h,ch,r,NULL);
+}
+
+static void parallel_and_accel(void)
+{
+    /* Lock-free strip partitioning: multi-band render must equal full-frame render bit-for-bit. */
+    int32_t covered=0, prev=0;
+    for(int32_t i=0;i<5;i++){
+        int32_t s=0,e=0;
+        assert(roman_slice_band(37,i,5,&s,&e));
+        assert(s==prev && e>s);
+        covered+=e-s;
+        prev=e;
+    }
+    assert(covered==37);
+    int32_t es=0,ee=0;
+    assert(!roman_slice_band(2,3,5,&es,&ee));
+
+    uint32_t full[64*48], bands[64*48];
+    memset(full,0,sizeof full);
+    memset(bands,0,sizeof bands);
+    RomanTarget tf={full,64,48,64}, tb={bands,64,48,64};
+    RomanWindow clip={3.25f,2.5f,60.75f,45.5f};
+    RomanShape box={.bounds={6.0f,5.0f,58.0f,42.0f},.rx={10,10,10,10},.ry={10,10,10,10}};
+    roman_fill_box(tf,clip,&box,NULL,0xcc336699u);
+    for(int32_t w=0;w<7;w++){
+        RomanWindow band;
+        if(roman_slice_clip(clip,w,7,&band))
+            roman_fill_box(tb,band,&box,NULL,0xcc336699u);
+    }
+    assert(!memcmp(full,bands,sizeof full));
+
+    /* Hardware delegate hooks: hit and fallback paths. */
+    int hits=0;
+    RomanAccelOps ops={.user=&hits,.clear_rect=mock_clear_hit,.blit_over=mock_blit_hit,.box_blur=mock_blur_hit};
+    roman_clear_rect_ex(tf,0,0,64,48,0xff112233u,&ops);
+    assert(hits==1 && full[0]==0xff112233u);
+    ops.clear_rect=mock_clear_miss;
+    roman_clear_rect_ex(tf,0,0,64,48,0xff445566u,&ops);
+    assert(hits==2 && full[0]==0xff445566u);
+    uint32_t tile[16*16];
+    for(int i=0;i<256;i++)tile[i]=0x80224466u;
+    roman_draw_image_ex(tf,(RomanWindow){0,0,64,48},(RomanTarget){tile,16,16,16},
+                        (RomanWindow){8,8,24,24},255,false,&ops);
+    assert(hits==3);
+    uint8_t img[16*16*4], scratch[16*16*4];
+    memset(img,0x77,sizeof img);
+    assert(roman_filter_ex(img,scratch,16,16,4,2,NULL,true,&ops));
+    assert(hits==4 && img[0]==0x77);
+}
+
 int main(void)
 {
+    parallel_and_accel();
 #ifdef ROMAN_NEON
     rows();
     filters();
-    puts("PASS NEON vs CX scalar: 28 operators, alpha, tails and Q16/box filters");
+    puts("PASS NEON vs CX scalar: 28 operators, alpha, tails, scaled blit, Q16/box/clamp/matrix/RGB565");
+#elif defined(ROMAN_SSE2)
+    rows();
+    filters();
+    puts("PASS SSE2 vs CX scalar: 28 operators, alpha, tails, scaled blit, Q16/box/clamp/matrix/RGB565");
 #else
-    puts("NEON comparisons skipped on scalar target");
+    puts("PASS scalar: parallel bands and accel hooks (SIMD skipped on scalar target)");
 #endif
 }

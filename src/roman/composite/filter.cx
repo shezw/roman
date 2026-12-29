@@ -119,6 +119,74 @@ pub fn roman_filter(u8* pixels, u8* scratch, usize w, usize h, usize channels,
     return true;
 }
 
+// Edge-clamped O(1) sliding box filter pass: out-of-bounds reads clamp to border pixels.
+priv fn roman_filter_axis_clamp(u8* dst, u8* src, usize rows, usize length, usize pitch,
+                                usize step, usize channels, usize radius) {
+    let inv = ((1 as <u64> << 32) + ((2 * radius) as <u64>)) / ((2 * radius + 1) as <u64>);
+    let last = length - 1;
+    if channels == 4 {
+        for (usize row = 0; row < rows; row++) {
+            let base = row * pitch;
+            let p0 = base;
+            let pn = base + last * step;
+            let w0 = (radius + 1) as <u32>;
+            u32 s0 = (radius as <u32>) + (src[p0] as <u32>) * w0;
+            u32 s1 = (radius as <u32>) + (src[p0 + 1] as <u32>) * w0;
+            u32 s2 = (radius as <u32>) + (src[p0 + 2] as <u32>) * w0;
+            u32 s3 = (radius as <u32>) + (src[p0 + 3] as <u32>) * w0;
+            for (usize k = 1; k <= radius; k++) {
+                let p = k <= last ? base + k * step : pn;
+                s0 += src[p] as <u32>;
+                s1 += src[p + 1] as <u32>;
+                s2 += src[p + 2] as <u32>;
+                s3 += src[p + 3] as <u32>;
+            }
+            for (usize i = 0; i < length; i++) {
+                let o = base + i * step;
+                dst[o]     = (((s0 as <u64>) * inv) >> 32) as <u8>;
+                dst[o + 1] = (((s1 as <u64>) * inv) >> 32) as <u8>;
+                dst[o + 2] = (((s2 as <u64>) * inv) >> 32) as <u8>;
+                dst[o + 3] = (((s3 as <u64>) * inv) >> 32) as <u8>;
+                let add_p = (i + radius + 1 <= last) ? base + (i + radius + 1) * step : pn;
+                let sub_p = (i >= radius) ? base + (i - radius) * step : p0;
+                s0 = s0 + (src[add_p] as <u32>) - (src[sub_p] as <u32>);
+                s1 = s1 + (src[add_p + 1] as <u32>) - (src[sub_p + 1] as <u32>);
+                s2 = s2 + (src[add_p + 2] as <u32>) - (src[sub_p + 2] as <u32>);
+                s3 = s3 + (src[add_p + 3] as <u32>) - (src[sub_p + 3] as <u32>);
+            }
+        }
+        return;
+    }
+    for (usize row = 0; row < rows; row++) {
+        let base = row * pitch;
+        let p0 = base;
+        let pn = base + last * step;
+        u32 sum = (radius as <u32>) + (src[p0] as <u32>) * ((radius + 1) as <u32>);
+        for (usize k = 1; k <= radius; k++) {
+            sum += src[k <= last ? base + k * step : pn] as <u32>;
+        }
+        for (usize i = 0; i < length; i++) {
+            dst[base + i * step] = (((sum as <u64>) * inv) >> 32) as <u8>;
+            let add_p = (i + radius + 1 <= last) ? base + (i + radius + 1) * step : pn;
+            let sub_p = (i >= radius) ? base + (i - radius) * step : p0;
+            sum = sum + (src[add_p] as <u32>) - (src[sub_p] as <u32>);
+        }
+    }
+}
+
+// Two separable edge-clamped box passes (ideal for frosted-glass backdrop without halo padding).
+pub fn roman_filter_clamp(u8* pixels, u8* scratch, usize w, usize h, usize channels,
+                          usize radius) -> bool {
+    if pixels == null || scratch == null || pixels == scratch || w == 0 || h == 0 ||
+       (channels != 1 && channels != 4) || radius > 1024 { return false; }
+    let pitch = w * channels;
+    if pitch / channels != w || (pitch * h) / pitch != h { return false; }
+    if radius == 0 { return true; }
+    roman_filter_axis_clamp(scratch, pixels, h, w, pitch, channels, channels, radius);
+    roman_filter_axis_clamp(pixels, scratch, w, h, channels, pitch, channels, radius);
+    return true;
+}
+
 // Copy a halo from a stable backdrop snapshot with clamp-to-edge sampling.
 // A tile must never read a neighbor that has already been filtered.
 pub fn roman_halo(u32* dst, i32 w, i32 h, u32* src, i32 sw, i32 sh, i32 x, i32 y) {

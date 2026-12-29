@@ -1,0 +1,8 @@
+// Lightweight MCU entry point (ROMAN_LITE):
+// Rounded boxes, borders, polylines, A8 glyph ink, Porter-Duff/ARGB32, RGB565 output, tiles.
+// Omits f64 pattern/dash/project, stroke expansion, filters and 16 advanced CSS blends
+// so Cortex-M4 -Oz stays <= 20 KB with zero double-precision soft-float helpers.
+
+import roman.raster.coverage;
+import roman.composite.format;
+import roman.scene.tiles;

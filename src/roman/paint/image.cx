@@ -1,6 +1,35 @@
 // Borrowed native premultiplied ARGB32 image. Source may have row padding.
 import roman.composite.argb;
 
+// Mitchell-Netravali (B=1/3, C=1/3) 4-tap Q12 weights summing to exactly 4096.
+priv fn mitchell_eval(f32 x) -> f32 {
+    f32 ax = x < 0 ? -x : x;
+    f32 x2 = ax * ax;
+    f32 x3 = x2 * ax;
+    if ax < 1 {
+        return (7 * x3 - 12 * x2 + (16 as <f32>) / 3) * ((1 as <f32>) / 6);
+    }
+    if ax < 2 {
+        return (-(7 as <f32>) / 3 * x3 + 12 * x2 - 20 * ax + (32 as <f32>) / 3) * ((1 as <f32>) / 6);
+    }
+    return 0;
+}
+
+priv fn mitchell_weights(f32 t, i32* w) {
+    f32 scale = 4096;
+    f32 half = 0.5;
+    f32 f0 = mitchell_eval(t + 1) * scale;
+    f32 f1 = mitchell_eval(t) * scale;
+    f32 f2 = mitchell_eval(1 - t) * scale;
+    f32 f3 = mitchell_eval(2 - t) * scale;
+    w[0] = (f0 + (f0 >= 0 ? half : -half)) as <i32>;
+    w[1] = (f1 + (f1 >= 0 ? half : -half)) as <i32>;
+    w[2] = (f2 + (f2 >= 0 ? half : -half)) as <i32>;
+    w[3] = (f3 + (f3 >= 0 ? half : -half)) as <i32>;
+    // Distribute any +-1 rounding drift to the center tap so solid colors stay exact.
+    w[1] += 4096 - (w[0] + w[1] + w[2] + w[3]);
+}
+
 struct RomanPhase {
     i32 a;
     i32 b;
@@ -188,6 +217,187 @@ pub struct RomanImage {
         for (i32 i = 0; i < count; i++) {
             let p = self.sample((((x + i) as <f32>) + half_f - r_left) * sx, v0, nearest);
             out[i] = opacity == 255u ? p : roman_scale(p, opacity);
+        }
+    }
+
+    // Exact fractional-coverage box-area downsampling row (zero heap, shimmer-free).
+    // Integrates exact Q8 boundary weights on [fx0, fx1] x [fy0, fy1] for spans <= 16,
+    // and bounds extreme minification (> 16x) to <= 16 taps per axis.
+    fn sample_area_row(u32* out, i32 x, i32 y, i32 count, f32 r_left, f32 r_top, f32 w, f32 h, u32 opacity) {
+        if !self.valid() || count <= 0 || !(w > 0 && h > 0) { return; }
+        if opacity == 0u {
+            for (i32 i = 0; i < count; i++) { out[i] = 0u; }
+            return;
+        }
+        let sx = (self.width as <f32>) / w;
+        let sy = (self.height as <f32>) / h;
+        f32 tiny = 0.001;
+        f32 fy0 = ((y as <f32>) - r_top) * sy;
+        f32 fy1 = (((y + 1) as <f32>) - r_top) * sy;
+        if fy0 < 0 { fy0 = 0; }
+        if fy1 > (self.height as <f32>) { fy1 = self.height as <f32>; }
+        if fy1 <= fy0 { fy1 = fy0 + tiny; if fy1 > (self.height as <f32>) { fy0 = (self.height as <f32>) - tiny; fy1 = self.height as <f32>; } }
+        i32 iy0 = fy0 as <i32>;
+        if iy0 < 0 { iy0 = 0; }
+        i32 iy1 = fy1 as <i32>;
+        if (iy1 as <f32>) < fy1 { iy1++; }
+        if iy1 > self.height { iy1 = self.height; }
+        if iy1 <= iy0 { iy1 = iy0 < self.height ? iy0 + 1 : self.height; if iy0 >= iy1 && iy0 > 0 { iy0 = iy1 - 1; } }
+        i32 y_span = iy1 - iy0;
+        i32 y_step = y_span > 16 ? (y_span + 15) / 16 : 1;
+        // Precompute vertical Q8 weights for this destination row (at most 16 entries).
+        u32[16] wy_arr;
+        i32[16] py_arr;
+        i32 ny = 0;
+        f32 half = 0.5;
+        for (i32 py = iy0; py < iy1 && ny < 16; py += y_step) {
+            u32 wy = 256u;
+            if y_step == 1 {
+                f32 lo = py as <f32>;
+                f32 hi = (py + 1) as <f32>;
+                f32 a = fy0 > lo ? fy0 : lo;
+                f32 b = fy1 < hi ? fy1 : hi;
+                f32 cov = b - a;
+                wy = cov <= 0 ? 0u : (cov >= 1 ? 256u : (cov * 256 + half) as <u32>);
+            }
+            if wy > 0u {
+                py_arr[ny] = py;
+                wy_arr[ny] = wy;
+                ny++;
+            }
+        }
+        if ny == 0 {
+            py_arr[0] = iy0;
+            wy_arr[0] = 256u;
+            ny = 1;
+        }
+        for (i32 i = 0; i < count; i++) {
+            f32 fx0 = (((x + i) as <f32>) - r_left) * sx;
+            f32 fx1 = (((x + i + 1) as <f32>) - r_left) * sx;
+            if fx0 < 0 { fx0 = 0; }
+            if fx1 > (self.width as <f32>) { fx1 = self.width as <f32>; }
+            if fx1 <= fx0 { fx1 = fx0 + tiny; if fx1 > (self.width as <f32>) { fx0 = (self.width as <f32>) - tiny; fx1 = self.width as <f32>; } }
+            i32 ix0 = fx0 as <i32>;
+            if ix0 < 0 { ix0 = 0; }
+            i32 ix1 = fx1 as <i32>;
+            if (ix1 as <f32>) < fx1 { ix1++; }
+            if ix1 > self.width { ix1 = self.width; }
+            if ix1 <= ix0 { ix1 = ix0 < self.width ? ix0 + 1 : self.width; if ix0 >= ix1 && ix0 > 0 { ix0 = ix1 - 1; } }
+            i32 x_span = ix1 - ix0;
+            i32 x_step = x_span > 16 ? (x_span + 15) / 16 : 1;
+            u64 sa = 0u; u64 sr = 0u; u64 sg = 0u; u64 sb = 0u; u64 wsum = 0u;
+            for (i32 yi = 0; yi < ny; yi++) {
+                let row_off = (py_arr[yi] as <usize>) * self.stride;
+                let wy = wy_arr[yi];
+                u32 ra = 0u; u32 rr = 0u; u32 rg = 0u; u32 rb = 0u; u32 rw = 0u;
+                for (i32 px = ix0; px < ix1; px += x_step) {
+                    u32 wx = 256u;
+                    if x_step == 1 {
+                        if px == ix0 || px + 1 == ix1 {
+                            f32 lo = px as <f32>;
+                            f32 hi = (px + 1) as <f32>;
+                            f32 a = fx0 > lo ? fx0 : lo;
+                            f32 b = fx1 < hi ? fx1 : hi;
+                            f32 cov = b - a;
+                            wx = cov <= 0 ? 0u : (cov >= 1 ? 256u : (cov * 256 + half) as <u32>);
+                        }
+                    }
+                    if wx == 0u { continue; }
+                    let p = self.pixels[row_off + (px as <usize>)];
+                    ra += (p >> 24) * wx;
+                    rr += ((p >> 16) & 255u) * wx;
+                    rg += ((p >> 8) & 255u) * wx;
+                    rb += (p & 255u) * wx;
+                    rw += wx;
+                }
+                sa += (ra as <u64>) * (wy as <u64>);
+                sr += (rr as <u64>) * (wy as <u64>);
+                sg += (rg as <u64>) * (wy as <u64>);
+                sb += (rb as <u64>) * (wy as <u64>);
+                wsum += (rw as <u64>) * (wy as <u64>);
+            }
+            if wsum == 0u { out[i] = 0u; continue; }
+            let hsum = wsum >> 1;
+            let aa = ((sa + hsum) / wsum) as <u32>;
+            let ar = ((sr + hsum) / wsum) as <u32>;
+            let ag = ((sg + hsum) / wsum) as <u32>;
+            let ab = ((sb + hsum) / wsum) as <u32>;
+            u32 avg = (aa << 24) | ((ar > aa ? aa : ar) << 16) |
+                      ((ag > aa ? aa : ag) << 8) | (ab > aa ? aa : ab);
+            out[i] = opacity == 255u ? avg : roman_scale(avg, opacity);
+        }
+    }
+
+    // Separable 4x4 Mitchell-Netravali (B=1/3, C=1/3) bicubic upsampling row.
+    // Premultiplied output channels are clamped to [0, a] so negative lobes never
+    // produce invalid premultiplied pixels or wraparound artifacts.
+    fn sample_cubic_row(u32* out, i32 x, i32 y, i32 count, f32 r_left, f32 r_top, f32 w, f32 h, u32 opacity) {
+        if !self.valid() || count <= 0 || !(w > 0 && h > 0) { return; }
+        if opacity == 0u {
+            for (i32 i = 0; i < count; i++) { out[i] = 0u; }
+            return;
+        }
+        let sx = (self.width as <f32>) / w;
+        let sy = (self.height as <f32>) / h;
+        f32 half = 0.5;
+        f32 vf = (((y as <f32>) + half - r_top) * sy) - half;
+        i32 iy = vf as <i32>;
+        if (iy as <f32>) > vf { iy--; }
+        f32 fy = vf - (iy as <f32>);
+        i32[4] wy;
+        mitchell_weights(fy, &wy[0]);
+        i32 max_y = self.height - 1;
+        i32 max_x = self.width - 1;
+        usize[4] rows;
+        for (i32 k = 0; k < 4; k++) {
+            i32 cy = iy + k - 1;
+            if cy < 0 { cy = 0; }
+            if cy > max_y { cy = max_y; }
+            rows[k] = (cy as <usize>) * self.stride;
+        }
+        for (i32 i = 0; i < count; i++) {
+            f32 uf = ((((x + i) as <f32>) + half - r_left) * sx) - half;
+            i32 ix = uf as <i32>;
+            if (ix as <f32>) > uf { ix--; }
+            f32 fx = uf - (ix as <f32>);
+            i32[4] wx;
+            mitchell_weights(fx, &wx[0]);
+            usize[4] cols;
+            for (i32 k = 0; k < 4; k++) {
+                i32 cx = ix + k - 1;
+                if cx < 0 { cx = 0; }
+                if cx > max_x { cx = max_x; }
+                cols[k] = cx as <usize>;
+            }
+            i32 sa = 0; i32 sr = 0; i32 sg = 0; i32 sb = 0;
+            for (i32 ky = 0; ky < 4; ky++) {
+                let ro = rows[ky];
+                i32 ra = 0; i32 rr = 0; i32 rg = 0; i32 rb = 0;
+                for (i32 kx = 0; kx < 4; kx++) {
+                    let p = self.pixels[ro + cols[kx]];
+                    let wkx = wx[kx];
+                    ra += ((p >> 24) as <i32>) * wkx;
+                    rr += (((p >> 16) & 255u) as <i32>) * wkx;
+                    rg += (((p >> 8) & 255u) as <i32>) * wkx;
+                    rb += ((p & 255u) as <i32>) * wkx;
+                }
+                let wky = wy[ky];
+                sa += ((ra + 2048) >> 12) * wky;
+                sr += ((rr + 2048) >> 12) * wky;
+                sg += ((rg + 2048) >> 12) * wky;
+                sb += ((rb + 2048) >> 12) * wky;
+            }
+            i32 aa = (sa + 2048) >> 12;
+            i32 ar = (sr + 2048) >> 12;
+            i32 ag = (sg + 2048) >> 12;
+            i32 ab = (sb + 2048) >> 12;
+            if aa < 0 { aa = 0; } if aa > 255 { aa = 255; }
+            if ar < 0 { ar = 0; } if ar > aa { ar = aa; }
+            if ag < 0 { ag = 0; } if ag > aa { ag = aa; }
+            if ab < 0 { ab = 0; } if ab > aa { ab = aa; }
+            u32 col = ((aa as <u32>) << 24) | ((ar as <u32>) << 16) |
+                      ((ag as <u32>) << 8) | (ab as <u32>);
+            out[i] = opacity == 255u ? col : roman_scale(col, opacity);
         }
     }
 
