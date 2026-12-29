@@ -27,6 +27,7 @@ typedef struct {
     float fx,fy,fr; /* focal circle (radial) or start_rad, sweep_rad (conic) */
     uint8_t spread; /* 0 pad, 1 reflect, 2 repeat */
     bool dither; /* 4x4 Bayer ordered gradient dithering (reduces 8-bit banding) */
+    bool dst_empty; /* caller guarantees dst pixels in clip are 0x00000000 (skip read-modify-write) */
     RomanTarget texture; /* optional, borrowed */
 } RomanBrush;
 enum { ROMAN_JOIN_MITER=0, ROMAN_JOIN_ROUND=1, ROMAN_JOIN_BEVEL=2 };
@@ -58,6 +59,8 @@ void roman_draw_path(RomanTarget dst, RomanWindow clip, RomanPath *path, int ox,
                      RomanBrush brush, bool even_odd, float stroke_width, bool flat);
 bool roman_target_valid(RomanTarget dst);
 void roman_fill_box(RomanTarget dst, RomanWindow clip, const RomanShape *box, const RomanShape *hole, uint32_t straight_argb);
+/* Fill (box \ hole) for any rounded box and hole, including offset holes that extend past box. */
+void roman_fill_box_diff(RomanTarget dst, RomanWindow clip, const RomanShape *box, const RomanShape *hole, uint32_t straight_argb);
 void roman_draw_image(RomanTarget dst, RomanWindow clip, RomanTarget source, RomanWindow area,
                       uint8_t opacity, bool nearest);
 /* Alias-free fractional-coverage box-area downsampling draw (best for >2x minification). */

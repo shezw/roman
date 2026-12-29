@@ -20,6 +20,7 @@ static inline void simd_clear_u32(uint32_t *ptr, size_t count, uint32_t val)
 }
 #define simd_blend_scaled_row neon_blend_scaled_row
 #define simd_sample_radial_d2_row neon_sample_radial_d2_row
+#define simd_over_radial_d2_row neon_over_radial_d2_row
 #elif defined(ROMAN_SSE2)
 #include "sse2.h"
 static inline void simd_clear_u32(uint32_t *ptr, size_t count, uint32_t val)
@@ -37,6 +38,7 @@ static inline void simd_clear_u32(uint32_t *ptr, size_t count, uint32_t val)
 }
 #define simd_blend_scaled_row sse2_blend_scaled_row
 #define simd_sample_radial_d2_row sse2_sample_radial_d2_row
+#define simd_over_radial_d2_row sse2_over_radial_d2_row
 #endif
 
 #endif /* ROMAN_PLATFORM_SIMD_H */

@@ -123,7 +123,7 @@ struct RomanBand {
     i32[16] left;
     i32[16] right;
 
-    fn blend(u32* row, i32 count, u32 src) {
+    fn blend_with(u32* row, i32 count, u32 src, fn(u32*, i32, i32, u32, i32)? span_fn) {
         i32 l = self.left[0];
         i32 r = self.right[0];
         i32 inner_l = l;
@@ -140,7 +140,11 @@ struct RomanBand {
         i32 x = l >> 4;
         while x * 16 < r {
             if x == begin && begin < end {
-                roman_span(row, x, end, src, count * 16);
+                if span_fn != null && end - x >= 4 {
+                    span_fn(row, x, end, src, count * 16);
+                } else {
+                    roman_span(row, x, end, src, count * 16);
+                }
                 x = end;
                 continue;
             }
@@ -159,6 +163,10 @@ struct RomanBand {
             }
             x += 1;
         }
+    }
+
+    fn blend(u32* row, i32 count, u32 src) {
+        self.blend_with(row, count, src, null);
     }
 }
 
@@ -203,7 +211,8 @@ pub struct RomanArcs {
                self.tr.rx == self.br.rx && self.tr.ry == self.br.ry;
     }
 
-    fn draw(u32[] pixels, usize stride, RomanBounds area, RomanBounds b, u32 src) {
+    fn draw_with(u32[] pixels, usize stride, RomanBounds area, RomanBounds b, u32 src,
+                 fn(u32*, i32, i32, u32, i32)? span_fn) {
         RomanBand band;
         let mirror = self.mirror_x();
         for (i32 y = area.top >> 4; y * 16 < area.bottom; y++) {
@@ -222,22 +231,42 @@ pub struct RomanArcs {
                 band.left[sy - first] = roman_max(area.left, b.left + l);
                 band.right[sy - first] = roman_min(area.right, b.right - r);
             }
-            band.blend(row, last - first, src);
+            band.blend_with(row, last - first, src, span_fn);
         }
+    }
+
+    fn draw(u32[] pixels, usize stride, RomanBounds area, RomanBounds b, u32 src) {
+        self.draw_with(pixels, stride, area, b, src, null);
     }
 }
 
 // Even-odd fill of two nested box bounds. Reduce both intervals into one
 // coverage value before blending, even when both edges cross the same pixel.
 pub fn roman_border(u32[] pixels, usize stride, RomanBounds clip, RomanBox outer, RomanBox inner, u32 argb) {
+    roman_border_with(pixels, stride, clip, outer, inner, argb, null, false);
+}
+
+pub fn roman_border_with(u32[] pixels, usize stride, RomanBounds clip, RomanBox outer, RomanBox inner,
+                         u32 argb, fn(u32*, i32, i32, u32, i32)? span_fn, bool subtract) {
     RomanBounds a;
     RomanBounds b;
     a.set(outer.x, outer.y, outer.width, outer.height);
     b.set(inner.x, inner.y, inner.width, inner.height);
     RomanBounds area;
     area.crop(clip,a);
-    if !area.visible() || !b.visible() || b.left < a.left || b.top < a.top ||
-       b.right > a.right || b.bottom > a.bottom { return; }
+    if !area.visible() { return; }
+    if !subtract {
+        if !b.visible() || b.left < a.left || b.top < a.top ||
+           b.right > a.right || b.bottom > a.bottom { return; }
+    } else if !b.visible() || b.right <= area.left || b.left >= area.right ||
+              b.bottom <= area.top || b.top >= area.bottom {
+        let src0 = roman_premultiply(argb);
+        if src0 == 0u { return; }
+        RomanArcs only_arcs;
+        only_arcs.prepare(outer, a);
+        only_arcs.draw_with(pixels, stride, area, a, src0, span_fn);
+        return;
+    }
     RomanArcs out_arcs;
     RomanArcs in_arcs;
     out_arcs.prepare(outer,a);
@@ -287,6 +316,7 @@ pub fn roman_border(u32[] pixels, usize stride, RomanBounds clip, RomanBox outer
         i32 q_out_r = area.left;
         i32 span_l = area.right;
         i32 span_r = area.left;
+        bool row_covered = subtract;
         for (i32 i = 0; i < count; i++) {
             let sy = first+i;
             let up = sy-a.top;
@@ -311,25 +341,29 @@ pub fn roman_border(u32[] pixels, usize stride, RomanBounds clip, RomanBox outer
                          b.right-(v < in_arcs.tr.ry ? in_arcs.tr.inset(v) : in_arcs.br.inset(w));
                 q.left[i] = ql;
                 q.right[i] = qr;
+                if pl < pr && (ql > pl || qr < pr) { row_covered = false; }
                 let cql = roman_max(area.left, ql);
                 let cqr = roman_min(area.right, qr);
                 if cql < cqr {
-                    if cql < span_l { span_l = cql; }
-                    if cqr > span_r { span_r = cqr; }
+                    if !subtract {
+                        if cql < span_l { span_l = cql; }
+                        if cqr > span_r { span_r = cqr; }
+                    }
                     if cql < q_out_l { q_out_l = cql; }
                     if cqr > q_out_r { q_out_r = cqr; }
                 }
             } else {
-                q.left[i] = 0;
-                q.right[i] = 0;
+                q.left[i] = area.right;
+                q.right[i] = area.left;
+                if pl < pr { row_covered = false; }
             }
             hole_l = roman_max(hole_l,roman_max(q.left[i],pl));
             hole_r = roman_min(hole_r,roman_min(q.right[i],pr));
         }
-        if span_l >= span_r { continue; }
+        if span_l >= span_r || row_covered { continue; }
         if last <= b.top || first >= b.bottom {
-            p.blend(row,count,src);
-            if fold_y { p.blend(other,count,src); }
+            p.blend_with(row,count,src,span_fn);
+            if fold_y { p.blend_with(other,count,src,span_fn); }
             continue;
         }
         let x_lim = roman_min(end_x, span_r);
@@ -345,25 +379,45 @@ pub fn roman_border(u32[] pixels, usize stride, RomanBounds clip, RomanBox outer
                 continue;
             }
             if x >= solid_l0 && x < solid_l1 {
-                roman_span(row, x, solid_l1, src, full_cov);
-                if fold_y { roman_span(other, x, solid_l1, src, full_cov); }
+                if span_fn != null && solid_l1 - x >= 4 {
+                    span_fn(row, x, solid_l1, src, full_cov);
+                    if fold_y { span_fn(other, x, solid_l1, src, full_cov); }
+                } else {
+                    roman_span(row, x, solid_l1, src, full_cov);
+                    if fold_y { roman_span(other, x, solid_l1, src, full_cov); }
+                }
                 if fold_x {
                     let mx0 = (sx >> 4) - solid_l1;
                     let mx1 = (sx >> 4) - x;
-                    roman_span(row, mx0, mx1, src, full_cov);
-                    if fold_y { roman_span(other, mx0, mx1, src, full_cov); }
+                    if span_fn != null && mx1 - mx0 >= 4 {
+                        span_fn(row, mx0, mx1, src, full_cov);
+                        if fold_y { span_fn(other, mx0, mx1, src, full_cov); }
+                    } else {
+                        roman_span(row, mx0, mx1, src, full_cov);
+                        if fold_y { roman_span(other, mx0, mx1, src, full_cov); }
+                    }
                 }
                 x = solid_l1;
                 continue;
             }
             if x >= solid_r0 && x < solid_r1 {
-                roman_span(row, x, solid_r1, src, full_cov);
-                if fold_y { roman_span(other, x, solid_r1, src, full_cov); }
+                if span_fn != null && solid_r1 - x >= 4 {
+                    span_fn(row, x, solid_r1, src, full_cov);
+                    if fold_y { span_fn(other, x, solid_r1, src, full_cov); }
+                } else {
+                    roman_span(row, x, solid_r1, src, full_cov);
+                    if fold_y { roman_span(other, x, solid_r1, src, full_cov); }
+                }
                 if fold_x {
                     let mx0 = (sx >> 4) - solid_r1;
                     let mx1 = (sx >> 4) - x;
-                    roman_span(row, mx0, mx1, src, full_cov);
-                    if fold_y { roman_span(other, mx0, mx1, src, full_cov); }
+                    if span_fn != null && mx1 - mx0 >= 4 {
+                        span_fn(row, mx0, mx1, src, full_cov);
+                        if fold_y { span_fn(other, mx0, mx1, src, full_cov); }
+                    } else {
+                        roman_span(row, mx0, mx1, src, full_cov);
+                        if fold_y { roman_span(other, mx0, mx1, src, full_cov); }
+                    }
                 }
                 x = solid_r1;
                 continue;
@@ -371,12 +425,24 @@ pub fn roman_border(u32[] pixels, usize stride, RomanBounds clip, RomanBox outer
             let left = roman_max(x*16,area.left);
             let right = roman_min(x*16+16,area.right);
             i32 samples = 0;
-            for (i32 i = 0; i < count; i++) {
-                let l = roman_max(p.left[i],left);
-                let r = roman_min(p.right[i],right);
-                let u = roman_max(q.left[i],left);
-                let v = roman_min(q.right[i],right);
-                samples += roman_max(0,r-l) + roman_max(0,v-u) - 2*roman_max(0,roman_min(r,v)-roman_max(l,u));
+            if subtract {
+                for (i32 i = 0; i < count; i++) {
+                    let l = roman_max(p.left[i],left);
+                    let r = roman_min(p.right[i],right);
+                    if l < r {
+                        let u = roman_max(q.left[i],l);
+                        let v = roman_min(q.right[i],r);
+                        samples += (r - l) - roman_max(0, v - u);
+                    }
+                }
+            } else {
+                for (i32 i = 0; i < count; i++) {
+                    let l = roman_max(p.left[i],left);
+                    let r = roman_min(p.right[i],right);
+                    let u = roman_max(q.left[i],left);
+                    let v = roman_min(q.right[i],right);
+                    samples += roman_max(0,r-l) + roman_max(0,v-u) - 2*roman_max(0,roman_min(r,v)-roman_max(l,u));
+                }
             }
             if samples > 0 {
                 let s = samples >= 256 ? src : roman_scale(src, ((samples * 255 + 128) >> 8) as <u32>);

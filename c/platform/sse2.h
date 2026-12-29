@@ -802,6 +802,22 @@ static void sse2_sample_radial_d2_row(uint32_t *row, const uint32_t *d2_lut,
     }
 }
 
+static void sse2_over_radial_d2_row(uint32_t *dst, const uint32_t *d2_lut,
+                                    float u0, float du, float v0, float dv,
+                                    float r0_sq, float inv_dr2, int32_t count)
+{
+    uint32_t buf[256];
+    int32_t pos = 0;
+    while (pos < count) {
+        int32_t n = count - pos;
+        if (n > 256) n = 256;
+        sse2_sample_radial_d2_row(buf, d2_lut, u0 + du * (float)pos, du,
+                                  v0 + dv * (float)pos, dv, r0_sq, inv_dr2, n);
+        roman_over_row(dst + pos, buf, n, 255u);
+        pos += n;
+    }
+}
+
 void roman_sample_strip_ramp(Cx_RomanInk *ink, uint32_t *ramp, uint32_t *row,
                              int32_t x, int32_t y, int32_t count)
 {

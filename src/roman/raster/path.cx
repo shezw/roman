@@ -202,7 +202,8 @@ priv fn emit_delta_strip(u32* row, i32 sx, i32 y, i32 ox, i32 min_p, i32 max_p,
     emit_cov_sampled(row, sx + min_p, y, ox, n, &cov[0], ink, ramp);
 }
 
-priv fn emit_cov_solid(u32* row, i32 sx, i32 ox, i32 n, i16* cov, u32 color) {
+priv fn emit_cov_solid(u32* row, i32 sx, i32 ox, i32 n, i16* cov, u32 color,
+                       fn(u32*, i32, i32, u32, i32)? span_fn) {
     if color == 0u { return; }
     i32 i = 0;
     while i < n {
@@ -211,7 +212,11 @@ priv fn emit_cov_solid(u32* row, i32 sx, i32 ox, i32 n, i16* cov, u32 color) {
         if c == 256 {
             i32 j = i + 1;
             while j < n && cov[j] == 256 { j++; }
-            roman_span(row, sx + i - ox, sx + j - ox, color, 256);
+            if span_fn != null && j - i >= 4 {
+                span_fn(row, sx + i - ox, sx + j - ox, color, 256);
+            } else {
+                roman_span(row, sx + i - ox, sx + j - ox, color, 256);
+            }
             i = j;
         } else {
             roman_span(row, sx + i - ox, sx + i - ox + 1, color, c as <i32>);
@@ -258,7 +263,7 @@ priv fn emit_cov_sampled(u32* row, i32 sx, i32 y, i32 ox, i32 n, i16* cov,
 priv fn emit_cov_strip(u32* row, i32 sx, i32 y, i32 ox, i32 n, i16* cov,
                        RomanInk ink, u32*? ramp) {
     if !ink.texture.valid() && ink.stops.len == 0 {
-        emit_cov_solid(row, sx, ox, n, cov, ink.color);
+        emit_cov_solid(row, sx, ox, n, cov, ink.color, ink.span_fn);
     } else {
         emit_cov_sampled(row, sx, y, ox, n, cov, ink, ramp);
     }
@@ -296,6 +301,7 @@ priv fn raster_fill_fast(u32[] pixels, usize stride, RomanPath path, RomanInk in
     f32 half = 0.5;
     f32 inv16 = 0.0625;
     u16[256] band_idx;
+    u16[256] sub_band;
     u16[256] act_idx;
     f32[256] act_slope;
     i16[256] edge_y0;
@@ -329,7 +335,25 @@ priv fn raster_fill_fast(u32[] pixels, usize stride, RomanPath path, RomanInk in
         band_ok = true;
     }
     i32 band_end = y_start;
+    bool use_sub = cached && band_n > 32 && (y_end - y_start) >= 64;
+    i32 sub_end = y_start;
+    i32 sub_n = 0;
     for (i32 y = y_start; y < y_end; y++) {
+        if use_sub && y >= sub_end {
+            sub_end = y + 32 < y_end ? y + 32 : y_end;
+            sub_n = 0;
+            let s_y0 = y as <i16>;
+            let s_y1 = (sub_end - 1) as <i16>;
+            for (i32 k = 0; k < band_n; k++) {
+                if edge_y1[k] < s_y0 || edge_y0[k] > s_y1 { continue; }
+                sub_band[sub_n] = k as <u16>;
+                sub_n++;
+            }
+            if sub_n == 0 {
+                y = sub_end - 1;
+                continue;
+            }
+        }
         if !cached && y >= band_end {
             band_end = y + 32 < y_end ? y + 32 : y_end;
             band_n = 0;
@@ -373,10 +397,19 @@ priv fn raster_fill_fast(u32[] pixels, usize stride, RomanPath path, RomanInk in
         bool overflow = false;
         if band_ok {
             let yi = y as <i16>;
-            for (i32 k = 0; k < band_n; k++) {
-                if yi < edge_y0[k] || yi > edge_y1[k] { continue; }
-                act_idx[act_n] = k as <u16>;
-                act_n++;
+            if use_sub {
+                for (i32 j = 0; j < sub_n; j++) {
+                    let k = sub_band[j] as <i32>;
+                    if yi < edge_y0[k] || yi > edge_y1[k] { continue; }
+                    act_idx[act_n] = k as <u16>;
+                    act_n++;
+                }
+            } else {
+                for (i32 k = 0; k < band_n; k++) {
+                    if yi < edge_y0[k] || yi > edge_y1[k] { continue; }
+                    act_idx[act_n] = k as <u16>;
+                    act_n++;
+                }
             }
         } else {
             for (usize i = 0; i < path.count; i++) {
@@ -508,6 +541,9 @@ priv fn emit_mask_strip(u32* row, i32 sx, i32 y, i32 ox, i32 min_p, i32 max_p,
         }
         i32 p = min_p;
         while p <= max_p {
+            while p + 4 <= max_p && (mask[p] | mask[p + 1] | mask[p + 2] | mask[p + 3]) == 0u {
+                p += 4;
+            }
             let m = mask[p];
             if m == 0u { p++; continue; }
             if m == 0xffffu {
@@ -558,16 +594,20 @@ priv fn raster_stroke_fast(u32[] pixels, usize stride, RomanPath path, RomanInk 
     f32 big = 1e20;
     f32 radius = width * half;
     let r2 = radius * radius;
+    let r4 = radius * 4;
     let square = ink.square;
     let cap_special = flat || square;
     f32 reach = square ? radius * sqrt2 : radius;
     u16[256] band_idx;
+    u16[256] sub_band;
     u16[256] act_idx;
     f32[256] act_rL;
     f32[256] act_inv_dx;
     f32[256] act_inv_dy;
     i16[256] edge_y0;
     i16[256] edge_y1;
+    i16[256] edge_x0;
+    i16[256] edge_x1;
     u16[256] mask;
     bool opaque_ink = ink_is_opaque(ink);
     bool y_in_i16 = y_start >= -30000 && y_end <= 30000;
@@ -598,12 +638,40 @@ priv fn raster_stroke_fast(u32[] pixels, usize stride, RomanPath path, RomanInk 
             if r1 > 32000 { r1 = 32000; }
             edge_y0[band_n] = r0 as <i16>;
             edge_y1[band_n] = r1 as <i16>;
+            let ex0 = (e.x < e.u ? e.x : e.u) - reach;
+            let ex1 = (e.x < e.u ? e.u : e.x) + reach;
+            i32 c0 = ex0 as <i32>;
+            if (c0 as <f32>) > ex0 { c0--; }
+            i32 c1 = ex1 as <i32>;
+            if (c1 as <f32>) < ex1 { c1++; }
+            if c0 < -32000 { c0 = -32000; }
+            if c1 > 32000 { c1 = 32000; }
+            edge_x0[band_n] = c0 as <i16>;
+            edge_x1[band_n] = c1 as <i16>;
             band_n++;
         }
         band_ok = true;
     }
     i32 band_end = y_start;
+    bool use_sub = cached && band_n > 32 && (y_end - y_start) >= 64;
+    i32 sub_end = y_start;
+    i32 sub_n = 0;
     for (i32 y = y_start; y < y_end; y++) {
+        if use_sub && y >= sub_end {
+            sub_end = y + 32 < y_end ? y + 32 : y_end;
+            sub_n = 0;
+            let s_y0 = y as <i16>;
+            let s_y1 = (sub_end - 1) as <i16>;
+            for (i32 k = 0; k < band_n; k++) {
+                if edge_y1[k] < s_y0 || edge_y0[k] > s_y1 { continue; }
+                sub_band[sub_n] = k as <u16>;
+                sub_n++;
+            }
+            if sub_n == 0 {
+                y = sub_end - 1;
+                continue;
+            }
+        }
         if !cached && y >= band_end {
             band_end = y + 32 < y_end ? y + 32 : y_end;
             band_n = 0;
@@ -638,6 +706,16 @@ priv fn raster_stroke_fast(u32[] pixels, usize stride, RomanPath path, RomanInk 
                     if r1 > 32000 { r1 = 32000; }
                     edge_y0[band_n] = r0 as <i16>;
                     edge_y1[band_n] = r1 as <i16>;
+                    let ex0 = (e.x < e.u ? e.x : e.u) - reach;
+                    let ex1 = (e.x < e.u ? e.u : e.x) + reach;
+                    i32 c0 = ex0 as <i32>;
+                    if (c0 as <f32>) > ex0 { c0--; }
+                    i32 c1 = ex1 as <i32>;
+                    if (c1 as <f32>) < ex1 { c1++; }
+                    if c0 < -32000 { c0 = -32000; }
+                    if c1 > 32000 { c1 = 32000; }
+                    edge_x0[band_n] = c0 as <i16>;
+                    edge_x1[band_n] = c1 as <i16>;
                     band_n++;
                 }
                 if band_ok && band_n == 0 {
@@ -656,15 +734,36 @@ priv fn raster_stroke_fast(u32[] pixels, usize stride, RomanPath path, RomanInk 
         let yf1 = ((y * 16 + sy1) as <f32>) * inv16 + reach;
         i32 n_sub = ((sy1 - sy0) >> 2) + 1;
         i32 act_n = 0;
+        i32 row_x0 = x_end;
+        i32 row_x1 = x_start;
         bool overflow = false;
         if band_ok {
             let yi = y as <i16>;
-            for (i32 k = 0; k < band_n; k++) {
-                if yi < edge_y0[k] || yi > edge_y1[k] { continue; }
-                act_idx[act_n] = k as <u16>;
-                act_n++;
+            if use_sub {
+                for (i32 j = 0; j < sub_n; j++) {
+                    let k = sub_band[j] as <i32>;
+                    if yi < edge_y0[k] || yi > edge_y1[k] { continue; }
+                    act_idx[act_n] = k as <u16>;
+                    let ex0i = edge_x0[k] as <i32>;
+                    let ex1i = edge_x1[k] as <i32>;
+                    if ex0i < row_x0 { row_x0 = ex0i; }
+                    if ex1i > row_x1 { row_x1 = ex1i; }
+                    act_n++;
+                }
+            } else {
+                for (i32 k = 0; k < band_n; k++) {
+                    if yi < edge_y0[k] || yi > edge_y1[k] { continue; }
+                    act_idx[act_n] = k as <u16>;
+                    let ex0i = edge_x0[k] as <i32>;
+                    let ex1i = edge_x1[k] as <i32>;
+                    if ex0i < row_x0 { row_x0 = ex0i; }
+                    if ex1i > row_x1 { row_x1 = ex1i; }
+                    act_n++;
+                }
             }
         } else {
+            row_x0 = x_start;
+            row_x1 = x_end;
             for (usize i = 0; i < path.count; i++) {
                 let e = path.edges[i];
                 if e.implicit { continue; }
@@ -689,8 +788,11 @@ priv fn raster_stroke_fast(u32[] pixels, usize stride, RomanPath path, RomanInk 
                                 x_start, x_end, y, ox, false, width, flat);
             continue;
         }
+        if row_x0 < x_start { row_x0 = x_start; }
+        if row_x1 > x_end { row_x1 = x_end; }
         for (i32 sx = x_start; sx < x_end; sx += 256) {
             let strip_end = sx + 256 < x_end ? sx + 256 : x_end;
+            if strip_end <= row_x0 || sx > row_x1 { continue; }
             let strip_right = strip_end * 16 < right ? strip_end * 16 : right;
             let k_min = left > sx * 16 + 2 ? ((left - sx * 16 + 1) >> 2) : 0;
             let k_max = strip_right > sx * 16 + 2 ? ((strip_right - sx * 16 - 3) >> 2) : -1;
@@ -705,6 +807,7 @@ priv fn raster_stroke_fast(u32[] pixels, usize stride, RomanPath path, RomanInk 
             let sx_hi = (strip_end as <f32>) + reach;
             for (i32 a = 0; a < act_n; a++) {
                 let slot = act_idx[a] as <usize>;
+                if band_ok && ((edge_x1[slot] as <i32>) < sx || (edge_x0[slot] as <i32>) > strip_end) { continue; }
                 let ei = band_ok ? (band_idx[slot] as <usize>) : slot;
                 let e = path.edges[ei];
                 let ex0 = e.x < e.u ? e.x : e.u;
@@ -747,7 +850,7 @@ priv fn raster_stroke_fast(u32[] pixels, usize stride, RomanPath path, RomanInk 
                 let inv_dy = act_inv_dy[ci];
                 f32 py = ry0 - e.y;
                 f32 ry = ry0;
-                if !cap_special && !e.tail && dx != 0 && dy != 0 {
+                if flat && !square && e.head == 1 && dx != 0 && dy != 0 {
                     let ex4 = (e.x - sx_base) * 4;
                     let s4_dy = 4 * inv_dy;
                     let s4_dx = 4 * inv_dx;
@@ -761,16 +864,53 @@ priv fn raster_stroke_fast(u32[] pixels, usize stride, RomanPath path, RomanInk 
                         if ry >= ey_lo && ry <= ey_hi {
                             f32 f0 = sc0 > sd0 ? sc0 : sd0;
                             f32 f1 = sc1 < sd1 ? sc1 : sd1;
+                            if f0 <= f1 && f1 >= fk_min && f0 <= fk_max {
+                                i32 k0 = k_min;
+                                if f0 > fk_min { k0 = f0 as <i32>; if (k0 as <f32>) < f0 { k0++; } }
+                                i32 k1 = f1 < fk_max ? (f1 as <i32>) : k_max;
+                                if k0 <= k1 {
+                                    or_stroke_mask(&mask[0], k0, k1 + 1, (sr as <u32>) * 4u);
+                                    let pa = k0 >> 2; let pb = k1 >> 2;
+                                    if pa < min_p { min_p = pa; }
+                                    if pb > max_p { max_p = pb; }
+                                }
+                            }
+                        }
+                        py += qtr; ry += qtr; sc0 += sdc; sc1 += sdc; sd0 += sdd; sd1 += sdd;
+                    }
+                    continue;
+                }
+                if !square && (!cap_special || e.head != 1) && (!e.tail || flat) && dx != 0 && dy != 0 {
+                    let ex4 = (e.x - sx_base) * 4;
+                    let s4_dy = 4 * inv_dy;
+                    let s4_dx = 4 * inv_dx;
+                    f32 sc0 = ex4 + (dy > 0 ? py * dx - rL : py * dx + rL) * s4_dy;
+                    f32 sc1 = ex4 + (dy > 0 ? py * dx + rL : py * dx - rL) * s4_dy;
+                    let sdc = dx * inv_dy;
+                    f32 sd0 = ex4 + (dx > 0 ? -py * dy : d2 - py * dy) * s4_dx;
+                    f32 sd1 = ex4 + (dx > 0 ? d2 - py * dy : -py * dy) * s4_dx;
+                    let sdd = -dy * inv_dx;
+                    let clip_s = e.tail && flat;
+                    for (i32 sr = 0; sr < n_sub; sr++) {
+                        if ry >= ey_lo && ry <= ey_hi {
+                            f32 f0 = sc0 > sd0 ? sc0 : sd0;
+                            f32 f1 = sc1 < sd1 ? sc1 : sd1;
                             bool has = f0 <= f1;
                             let rem = r2 - py * py;
-                            if rem >= 0 {
+                            if rem >= 0 && (!has || ex4 - r4 < f0 || ex4 + r4 > f1) {
                                 f32 h4 = __builtin_sqrtf(rem) * 4;
-                                let w0 = ex4 - h4;
-                                let w1 = ex4 + h4;
-                                if !has { f0 = w0; f1 = w1; has = true; }
-                                else {
-                                    if w0 < f0 { f0 = w0; }
-                                    if w1 > f1 { f1 = w1; }
+                                f32 w0 = ex4 - h4;
+                                f32 w1 = ex4 + h4;
+                                if clip_s {
+                                    if dx > 0 { if sd1 < w1 { w1 = sd1; } }
+                                    else { if sd0 > w0 { w0 = sd0; } }
+                                }
+                                if w0 <= w1 {
+                                    if !has { f0 = w0; f1 = w1; has = true; }
+                                    else {
+                                        if w0 < f0 { f0 = w0; }
+                                        if w1 > f1 { f1 = w1; }
+                                    }
                                 }
                             }
                             if has && f1 >= fk_min && f0 <= fk_max {

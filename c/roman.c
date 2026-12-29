@@ -212,7 +212,11 @@ void roman_fill_box(RomanTarget dst, RomanWindow clip, const RomanShape *box,
     Cx_RomanBox shape = shape_of(box);
     if (hole) {
         Cx_RomanBox inner = shape_of(hole);
+#ifdef ROMAN_SIMD
+        roman_border_with(view.pixels, view.stride, &view.bounds, &shape, &inner, argb, roman_span, false);
+#else
         Cx_Roman__border(&view, &shape, &inner, argb);
+#endif
         return;
     }
 #ifdef ROMAN_SIMD
@@ -235,18 +239,43 @@ void roman_fill_box(RomanTarget dst, RomanWindow clip, const RomanShape *box,
     if (mid_top < mid_bot && ((area.right >> 4) - ((area.left + 15) >> 4)) >= 4) {
         if (area.top < mid_top) {
             Cx_RomanBounds cap = {area.left, area.top, area.right, mid_top};
-            Cx_RomanArcs__draw(&arcs, view.pixels, view.stride, &cap, &b, src);
+            Cx_RomanArcs__draw_with(&arcs, view.pixels, view.stride, &cap, &b, src, roman_span);
         }
         Cx_RomanBounds mid = {area.left, mid_top, area.right, mid_bot};
         simd_fill_band(dst.pixels, dst.stride, mid, src);
         if (mid_bot < area.bottom) {
             Cx_RomanBounds cap = {area.left, mid_bot, area.right, area.bottom};
-            Cx_RomanArcs__draw(&arcs, view.pixels, view.stride, &cap, &b, src);
+            Cx_RomanArcs__draw_with(&arcs, view.pixels, view.stride, &cap, &b, src, roman_span);
         }
         return;
     }
+    Cx_RomanArcs__draw_with(&arcs, view.pixels, view.stride, &area, &b, src, roman_span);
+    return;
 #endif
     Cx_Roman__fill(&view, &shape, argb);
+#endif
+}
+
+void roman_fill_box_diff(RomanTarget dst, RomanWindow clip, const RomanShape *box,
+                         const RomanShape *hole, uint32_t argb)
+{
+    if (!box) return;
+    if (!hole) { roman_fill_box(dst, clip, box, NULL, argb); return; }
+#ifdef ROMAN_LITE
+    Cx_RomanBounds clip_b = {0};
+    if (!lite_bounds(dst, clip, &clip_b) || (argb >> 24) == 0u) return;
+    CxMutSlice_u32 pixels = {dst.pixels, (size_t)dst.height * dst.stride};
+    Cx_RomanBox shape = shape_of(box), inner = shape_of(hole);
+    roman_border_with(pixels, (size_t)dst.stride, &clip_b, &shape, &inner, argb, NULL, true);
+#else
+    Cx_Roman view = view_of(dst, clip);
+    if (!Cx_RomanBounds__visible(&view.bounds)) return;
+    Cx_RomanBox shape = shape_of(box), inner = shape_of(hole);
+#ifdef ROMAN_SIMD
+    roman_border_with(view.pixels, view.stride, &view.bounds, &shape, &inner, argb, roman_span, true);
+#else
+    roman_border_with(view.pixels, view.stride, &view.bounds, &shape, &inner, argb, NULL, true);
+#endif
 #endif
 }
 
@@ -866,6 +895,24 @@ void roman_gradient_box(RomanTarget dst,RomanWindow clip,const RomanShape *box,R
             float fy_rad=(float)(y+oy)+0.5f;
             float vy_rad=brush.d*fy_rad+brush.f;
             bool row_d2_ok=use_d2_radial && (brush.fr>=0.08f || (brush.b==0.0f && vy_rad*vy_rad>=d2_r0_sq));
+            bool row_d2_split=false;
+            int d2_in_l=rx1, d2_in_r=rx0;
+            if(use_d2_radial && !row_d2_ok && brush.b==0.0f && brush.a>0.0f){
+                float rem_in=d2_r0_sq-vy_rad*vy_rad;
+                if(rem_in>0.0f){
+                    float u_in=__builtin_sqrtf(rem_in);
+                    float base=-brush.c*fy_rad-brush.e;
+                    float in0_f=(base-u_in)/brush.a-0.5f-(float)ox;
+                    float in1_f=(base+u_in)/brush.a-0.5f-(float)ox+1.0f;
+                    int il=in0_f<=(float)rx0?rx0:(in0_f>=(float)rx1?rx1:(int)__builtin_floorf(in0_f));
+                    int ir=in1_f<=(float)rx0?rx0:(in1_f>=(float)rx1?rx1:(int)__builtin_ceilf(in1_f));
+                    if(il>rx0 || ir<rx1){
+                        row_d2_split=true;
+                        d2_in_l=il;
+                        d2_in_r=ir;
+                    }
+                }
+            }
             for(int x=rx0;x<rx1;){
                 bool unmasked=(!row_partial && x>=mid_l && x<mid_r);
                 int seg_end=unmasked?mid_r:(x<mid_l && mid_l<mid_r?mid_l:rx1);
@@ -874,18 +921,31 @@ void roman_gradient_box(RomanTarget dst,RomanWindow clip,const RomanShape *box,R
                     x=seg_end;
                     continue;
                 }
-                int n=roman_tile_size(seg_end-x,STRIP);
+                bool seg_d2_ok=row_d2_ok;
+                if(row_d2_split){
+                    if(x<d2_in_l){
+                        if(d2_in_l<seg_end)seg_end=d2_in_l;
+                        seg_d2_ok=true;
+                    }else if(x<d2_in_r){
+                        if(d2_in_r<seg_end)seg_end=d2_in_r;
+                        seg_d2_ok=false;
+                    }else{
+                        seg_d2_ok=true;
+                    }
+                }
                 uint32_t *dst_row=row_base+x;
-                if(all_opaque && unmasked){
-                    if(row_d2_ok){
-                        float fx_rad=(float)(x+ox)+0.5f;
-                        float u0=brush.a*fx_rad+brush.c*fy_rad+brush.e;
-                        float v0=brush.b*fx_rad+vy_rad;
+                bool copy_dst=all_opaque || brush.dst_empty;
+                if(unmasked && seg_d2_ok){
+                    int full_n=seg_end-x;
+                    float fx_rad=(float)(x+ox)+0.5f;
+                    float u0=brush.a*fx_rad+brush.c*fy_rad+brush.e;
+                    float v0=brush.b*fx_rad+vy_rad;
+                    if(copy_dst){
 #ifdef ROMAN_SIMD
-                        simd_sample_radial_d2_row(dst_row,d2_lut,u0,brush.a,v0,brush.b,d2_r0_sq,d2_inv_dr2,n);
+                        simd_sample_radial_d2_row(dst_row,d2_lut,u0,brush.a,v0,brush.b,d2_r0_sq,d2_inv_dr2,full_n);
 #else
                         float sc=1024.0f*d2_inv_dr2, bs=0.5f-d2_r0_sq*sc;
-                        for(int i=0;i<n;i++){
+                        for(int i=0;i<full_n;i++){
                             float u=u0+brush.a*(float)i, v=v0+brush.b*(float)i;
                             float t=(u*u+v*v)*sc+bs;
                             int idx=t<=0.5f?0:(t>=1024.5f?1024:(int)t);
@@ -893,14 +953,34 @@ void roman_gradient_box(RomanTarget dst,RomanWindow clip,const RomanShape *box,R
                         }
 #endif
                     }else{
-                        roman_sample_strip_ramp(&ink,ramp,dst_row,x+ox,y+oy,n);
+#ifdef ROMAN_SIMD
+                        simd_over_radial_d2_row(dst_row,d2_lut,u0,brush.a,v0,brush.b,d2_r0_sq,d2_inv_dr2,full_n);
+#else
+                        float sc=1024.0f*d2_inv_dr2, bs=0.5f-d2_r0_sq*sc;
+                        for(int i=0;i<full_n;i++){
+                            float u=u0+brush.a*(float)i, v=v0+brush.b*(float)i;
+                            float t=(u*u+v*v)*sc+bs;
+                            int idx=t<=0.5f?0:(t>=1024.5f?1024:(int)t);
+                            uint32_t s=d2_lut[idx];
+                            if(s){
+                                uint32_t inv=255u-(s>>24);
+                                dst_row[i]=inv?s+roman_scale(dst_row[i],inv):s;
+                            }
+                        }
+#endif
                     }
+                    x+=full_n;
+                    continue;
+                }
+                int n=roman_tile_size(seg_end-x,STRIP);
+                if(copy_dst && unmasked){
+                    roman_sample_strip_ramp(&ink,ramp,dst_row,x+ox,y+oy,n);
                     x+=n;
                     continue;
                 }
                 if(vert_linear){
                     for(int i=0;i<n;i++)colors[i]=vcol;
-                }else if(row_d2_ok){
+                }else if(seg_d2_ok){
                     float fx_rad=(float)(x+ox)+0.5f;
                     float u0=brush.a*fx_rad+brush.c*fy_rad+brush.e;
                     float v0=brush.b*fx_rad+vy_rad;

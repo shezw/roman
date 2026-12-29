@@ -335,6 +335,56 @@ static void parallel_and_accel(void)
     memset(img,0x77,sizeof img);
     assert(roman_filter_ex(img,scratch,16,16,4,2,NULL,true,&ops));
     assert(hits==4 && img[0]==0x77);
+
+    /* Box difference (A \ B): contained hole matches roman_fill_box, disjoint hole matches solid fill,
+     * and offset circular crescent matches band-sliced render and leaves covered bottom untouched. */
+    uint32_t d1[64*48], d2[64*48];
+    for(int i=0;i<64*48;i++)d1[i]=d2[i]=0xff102030u+(uint32_t)(i&31);
+    RomanShape outer={.bounds={6.0f,4.0f,46.0f,44.0f},.rx={20,20,20,20},.ry={20,20,20,20}};
+    RomanShape inner_in={.bounds={10.0f,8.0f,42.0f,40.0f},.rx={16,16,16,16},.ry={16,16,16,16}};
+    RomanShape inner_off={.bounds={6.0f,5.0f,46.0f,45.0f},.rx={20,20,20,20},.ry={20,20,20,20}};
+    RomanShape inner_out={.bounds={50.0f,50.0f,60.0f,60.0f}};
+    RomanTarget td1={d1,64,48,64}, td2={d2,64,48,64};
+    RomanWindow full_w={0,0,64,48};
+    roman_fill_box(td1,full_w,&outer,&inner_in,0x99cc8844u);
+    roman_fill_box_diff(td2,full_w,&outer,&inner_in,0x99cc8844u);
+    assert(!memcmp(d1,d2,sizeof d1));
+    memset(d1,0,sizeof d1); memset(d2,0,sizeof d2);
+    roman_fill_box(td1,full_w,&outer,NULL,0x88557799u);
+    roman_fill_box_diff(td2,full_w,&outer,&inner_out,0x88557799u);
+    assert(!memcmp(d1,d2,sizeof d1));
+    memset(d1,0,sizeof d1); memset(d2,0,sizeof d2);
+    roman_fill_box_diff(td1,full_w,&outer,&inner_off,0xaaeeddccu);
+    for(int32_t w=0;w<6;w++){
+        RomanWindow band;
+        if(roman_slice_clip(full_w,w,6,&band))
+            roman_fill_box_diff(td2,band,&outer,&inner_off,0xaaeeddccu);
+    }
+    assert(!memcmp(d1,d2,sizeof d1));
+    assert(d1[4*64+26]!=0u);   /* top crescent painted */
+    assert(d1[43*64+26]==0u);  /* covered bottom untouched */
+
+    /* Concentric radial gradient: dst_empty=true must match dst_empty=false bit-for-bit on zero target. */
+    uint32_t r1[96*80], r2[96*80];
+    memset(r1,0,sizeof r1); memset(r2,0,sizeof r2);
+    unsigned char pmem[1024];
+    RomanPath *gp=roman_path_begin(pmem,0,3);
+    assert(gp && roman_use_stops(gp,3));
+    roman_stop(gp,0,0.0f,0xc0ffcc88u);
+    roman_stop(gp,1,0.5f,0x60cc6622u);
+    roman_stop(gp,2,1.0f,0x00000000u);
+    RomanShape gbox={.bounds={0,0,96,80}};
+    RomanBrush br={.a=1.0f/48.0f,.d=1.0f/40.0f,.e=-1.0f,.f=-1.0f,.radial=true,.fr=0.18f};
+    roman_gradient_box((RomanTarget){r1,96,80,96},(RomanWindow){0,0,96,80},&gbox,gp,0,0,br);
+    br.dst_empty=true;
+    roman_gradient_box((RomanTarget){r2,96,80,96},(RomanWindow){0,0,96,80},&gbox,gp,0,0,br);
+    assert(!memcmp(r1,r2,sizeof r1));
+    memset(r1,0,sizeof r1); memset(r2,0,sizeof r2);
+    br.fr=0.0f; br.dst_empty=false;
+    roman_gradient_box((RomanTarget){r1,96,80,96},(RomanWindow){0,0,96,80},&gbox,gp,0,0,br);
+    br.dst_empty=true;
+    roman_gradient_box((RomanTarget){r2,96,80,96},(RomanWindow){0,0,96,80},&gbox,gp,0,0,br);
+    assert(!memcmp(r1,r2,sizeof r1));
 }
 
 int main(void)

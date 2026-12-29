@@ -126,21 +126,23 @@ typedef struct Cx_RomanArcs Cx_RomanArcs;
 typedef struct CxMutSlice_RomanPoint CxMutSlice_RomanPoint;
 typedef struct CxMutSlice_u32 CxMutSlice_u32;
 typedef struct CxOpt_val CxOpt_val;
+typedef void (*CxFn_fn_ptr_u32_i32_i32_u32_i32_ret_void)(uint32_t *, int32_t, int32_t, uint32_t, int32_t);
 typedef void (*CxFn_fn_f32_f32_ret_void)(float, float);
 typedef void (*CxFn_fn_void_ret_void)(void);
 typedef int32_t (*CxFn_fn_f32_ret_i32)(float);
 typedef int32_t (*CxFn_fn_i32_i32_ret_i32)(int32_t, int32_t);
 typedef bool (*CxFn_fn_i32_u32_u64_ret_bool)(int32_t, uint32_t, uint64_t);
-typedef void (*CxFn_fn_ptr_u32_i32_i32_u32_i32_ret_void)(uint32_t *, int32_t, int32_t, uint32_t, int32_t);
 typedef uint32_t (*CxFn_fn_u32_u32_ret_u32)(uint32_t, uint32_t);
+typedef void (*CxFn_fn_ptr_u32_i32_u32_fn_ptr_u32_i32_i32_u32_i32_ret_void_ret_void)(uint32_t *, int32_t, uint32_t, CxFn_fn_ptr_u32_i32_i32_u32_i32_ret_void);
 typedef void (*CxFn_fn_RomanRadius_ret_void)(Cx_RomanRadius *);
 typedef void (*CxFn_fn_i32_i32_ret_void)(int32_t, int32_t);
 typedef bool (*CxFn_fn_void_ret_bool)(void);
 typedef void (*CxFn_fn_ptr_u32_i32_i32_i32_u32_ret_void)(uint32_t *, int32_t, int32_t, int32_t, uint32_t);
 typedef int32_t (*CxFn_fn_i32_ret_i32)(int32_t);
-typedef void (*CxFn_fn_ptr_u32_i32_u32_ret_void)(uint32_t *, int32_t, uint32_t);
+typedef void (*CxFn_fn_mutslice_u32_usize_RomanBounds_RomanBounds_u32_fn_ptr_u32_i32_i32_u32_i32_ret_void_ret_void)(CxMutSlice_u32, size_t, Cx_RomanBounds *, Cx_RomanBounds *, uint32_t, CxFn_fn_ptr_u32_i32_i32_u32_i32_ret_void);
 typedef uint32_t (*CxFn_fn_u32_u32_u32_u32_u32_u32_ret_u32)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
 typedef uint32_t (*CxFn_fn_u32_ret_u32)(uint32_t);
+typedef void (*CxFn_fn_mutslice_u32_usize_RomanBounds_RomanBox_RomanBox_u32_fn_ptr_u32_i32_i32_u32_i32_ret_void_bool_ret_void)(CxMutSlice_u32, size_t, Cx_RomanBounds *, Cx_RomanBox *, Cx_RomanBox *, uint32_t, CxFn_fn_ptr_u32_i32_i32_u32_i32_ret_void, bool);
 typedef void (*CxFn_fn_f32_f32_f32_f32_ret_void)(float, float, float, float);
 typedef void (*CxFn_fn_RomanBounds_RomanBounds_ret_void)(Cx_RomanBounds *, Cx_RomanBounds *);
 typedef void (*CxFn_fn_RomanBox_RomanBounds_ret_void)(Cx_RomanBox *, Cx_RomanBounds *);
@@ -240,6 +242,7 @@ void Cx_RomanBand__cleanup(Cx_RomanBand *self);
 void Cx_RomanBand__deinit(Cx_RomanBand *self);
 void cx_clone_into_RomanBand(Cx_RomanBand *dst, const Cx_RomanBand *src);
 Cx_RomanBand *cx_clone_RomanBand(const Cx_RomanBand *self);
+void Cx_RomanBand__blend_with(Cx_RomanBand *self, uint32_t * row, int32_t count, uint32_t src, void (*span_fn)(uint32_t *, int32_t, int32_t, uint32_t, int32_t));
 void Cx_RomanBand__blend(Cx_RomanBand *self, uint32_t * row, int32_t count, uint32_t src);
 void Cx_RomanArcs__init_defaults(Cx_RomanArcs *self);
 void Cx_RomanArcs__cleanup(Cx_RomanArcs *self);
@@ -249,6 +252,7 @@ Cx_RomanArcs *cx_clone_RomanArcs(const Cx_RomanArcs *self);
 void Cx_RomanArcs__prepare(Cx_RomanArcs *self, Cx_RomanBox * box, Cx_RomanBounds * b);
 bool Cx_RomanArcs__mirror_x(Cx_RomanArcs *self);
 bool Cx_RomanArcs__mirror_y(Cx_RomanArcs *self);
+void Cx_RomanArcs__draw_with(Cx_RomanArcs *self, CxMutSlice_u32 pixels, size_t stride, Cx_RomanBounds * area, Cx_RomanBounds * b, uint32_t src, void (*span_fn)(uint32_t *, int32_t, int32_t, uint32_t, int32_t));
 void Cx_RomanArcs__draw(Cx_RomanArcs *self, CxMutSlice_u32 pixels, size_t stride, Cx_RomanBounds * area, Cx_RomanBounds * b, uint32_t src);
 __attribute__((visibility("default"))) int32_t roman_min(int32_t a, int32_t b);
 __attribute__((visibility("default"))) int32_t roman_max(int32_t a, int32_t b);
@@ -270,6 +274,7 @@ __attribute__((visibility("default"))) void roman_rectangle(CxMutSlice_u32 pixel
 static int32_t roman_radius(float radius);
 static bool roman_inside(int32_t n, uint32_t yy, uint64_t limit);
 __attribute__((visibility("default"))) void roman_border(CxMutSlice_u32 pixels, size_t stride, Cx_RomanBounds * clip, Cx_RomanBox * outer, Cx_RomanBox * inner, uint32_t argb);
+__attribute__((visibility("default"))) void roman_border_with(CxMutSlice_u32 pixels, size_t stride, Cx_RomanBounds * clip, Cx_RomanBox * outer, Cx_RomanBox * inner, uint32_t argb, void (*span_fn)(uint32_t *, int32_t, int32_t, uint32_t, int32_t), bool subtract);
 __attribute__((visibility("default"))) void roman_polyline(CxMutSlice_u32 pixels, size_t stride, Cx_RomanBounds * clip, CxMutSlice_RomanPoint points, float width, uint32_t color);
 static uint32_t bayer4(int32_t x, int32_t y);
 __attribute__((visibility("default"))) void roman_argb_to_rgb565(uint16_t * dst, const uint32_t * src, int32_t count, int32_t x, int32_t y, bool swap_bytes, bool dither);
@@ -552,7 +557,7 @@ Cx_RomanBand *cx_clone_RomanBand(const Cx_RomanBand *self) {
     return out;
 }
 
-void Cx_RomanBand__blend(Cx_RomanBand *self, uint32_t * row, int32_t count, uint32_t src) {
+void Cx_RomanBand__blend_with(Cx_RomanBand *self, uint32_t * row, int32_t count, uint32_t src, void (*span_fn)(uint32_t *, int32_t, int32_t, uint32_t, int32_t)) {
     int32_t l = ((self->left)[cx_bounds_check((size_t)(0), (size_t)16, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 127u)]);
     int32_t r = ((self->right)[cx_bounds_check((size_t)(0), (size_t)16, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 128u)]);
     int32_t inner_l = l;
@@ -571,14 +576,19 @@ void Cx_RomanBand__blend(Cx_RomanBand *self, uint32_t * row, int32_t count, uint
     int32_t x = (l >> 4);
     while (((x * 16) < r)) {
         if (((x == begin) && (begin < end))) {
-            roman_span(row, x, end, src, (count * 16));
+            if (((span_fn != NULL) && ((end - x) >= 4))) {
+                span_fn(row, x, end, src, (count * 16));
+            }
+            else {
+                roman_span(row, x, end, src, (count * 16));
+            }
             x = end;
             continue;
         }
         int32_t samples = 0;
         for (int32_t j = 0; (j < count); (j++)) {
-            int32_t a = roman_max((x * 16), ((self->left)[cx_bounds_check((size_t)(j), (size_t)16, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 149u)]));
-            int32_t b = roman_min(((x * 16) + 16), ((self->right)[cx_bounds_check((size_t)(j), (size_t)16, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 150u)]));
+            int32_t a = roman_max((x * 16), ((self->left)[cx_bounds_check((size_t)(j), (size_t)16, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 153u)]));
+            int32_t b = roman_min(((x * 16) + 16), ((self->right)[cx_bounds_check((size_t)(j), (size_t)16, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 154u)]));
             if ((a < b)) {
                 samples += (b - a);
             }
@@ -592,6 +602,10 @@ void Cx_RomanBand__blend(Cx_RomanBand *self, uint32_t * row, int32_t count, uint
         }
         x += 1;
     }
+}
+
+void Cx_RomanBand__blend(Cx_RomanBand *self, uint32_t * row, int32_t count, uint32_t src) {
+    Cx_RomanBand__blend_with((Cx_RomanBand *)self, row, count, src, NULL);
 }
 
 void Cx_RomanBand__cleanup(Cx_RomanBand *self) {
@@ -656,12 +670,12 @@ bool Cx_RomanArcs__mirror_y(Cx_RomanArcs *self) {
     return ((((((&(self->tl)))->rx == ((&(self->bl)))->rx) && (((&(self->tl)))->ry == ((&(self->bl)))->ry)) && (((&(self->tr)))->rx == ((&(self->br)))->rx)) && (((&(self->tr)))->ry == ((&(self->br)))->ry));
 }
 
-void Cx_RomanArcs__draw(Cx_RomanArcs *self, CxMutSlice_u32 pixels, size_t stride, Cx_RomanBounds * area, Cx_RomanBounds * b, uint32_t src) {
+void Cx_RomanArcs__draw_with(Cx_RomanArcs *self, CxMutSlice_u32 pixels, size_t stride, Cx_RomanBounds * area, Cx_RomanBounds * b, uint32_t src, void (*span_fn)(uint32_t *, int32_t, int32_t, uint32_t, int32_t)) {
     Cx_RomanBand band = { 0 };
     Cx_RomanBand__init_defaults(&band);
     bool mirror = Cx_RomanArcs__mirror_x((Cx_RomanArcs *)self);
     for (int32_t y = ((area)->top >> 4); ((y * 16) < (area)->bottom); (y++)) {
-        uint32_t * row = (&((pixels).ptr[cx_bounds_check((size_t)((((size_t)(y)) * stride)), (pixels).len, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 210u)]));
+        uint32_t * row = (&((pixels).ptr[cx_bounds_check((size_t)((((size_t)(y)) * stride)), (pixels).len, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 219u)]));
         int32_t first = roman_max((y * 16), (area)->top);
         int32_t last = roman_min(((y * 16) + 16), (area)->bottom);
         if (((first >= ((b)->top + self->top)) && (last <= ((b)->bottom - self->bottom)))) {
@@ -673,11 +687,15 @@ void Cx_RomanArcs__draw(Cx_RomanArcs *self, CxMutSlice_u32 pixels, size_t stride
             int32_t down = (((b)->bottom - 1) - sy);
             int32_t l = (((up < ((&(self->tl)))->ry)) ? (Cx_RomanArc__inset((Cx_RomanArc *)(&(self->tl)), up)) : (Cx_RomanArc__inset((Cx_RomanArc *)(&(self->bl)), down)));
             int32_t r = ((mirror) ? (l) : ((((up < ((&(self->tr)))->ry)) ? (Cx_RomanArc__inset((Cx_RomanArc *)(&(self->tr)), up)) : (Cx_RomanArc__inset((Cx_RomanArc *)(&(self->br)), down)))));
-            ((((&band))->left)[cx_bounds_check((size_t)((sy - first)), (size_t)16, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 222u)]) = roman_max((area)->left, ((b)->left + l));
-            ((((&band))->right)[cx_bounds_check((size_t)((sy - first)), (size_t)16, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 223u)]) = roman_min((area)->right, ((b)->right - r));
+            ((((&band))->left)[cx_bounds_check((size_t)((sy - first)), (size_t)16, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 231u)]) = roman_max((area)->left, ((b)->left + l));
+            ((((&band))->right)[cx_bounds_check((size_t)((sy - first)), (size_t)16, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 232u)]) = roman_min((area)->right, ((b)->right - r));
         }
-        Cx_RomanBand__blend((Cx_RomanBand *)(&band), row, (last - first), src);
+        Cx_RomanBand__blend_with((Cx_RomanBand *)(&band), row, (last - first), src, span_fn);
     }
+}
+
+void Cx_RomanArcs__draw(Cx_RomanArcs *self, CxMutSlice_u32 pixels, size_t stride, Cx_RomanBounds * area, Cx_RomanBounds * b, uint32_t src) {
+    Cx_RomanArcs__draw_with((Cx_RomanArcs *)self, pixels, stride, area, b, src, NULL);
 }
 
 void Cx_RomanArcs__cleanup(Cx_RomanArcs *self) {
@@ -915,6 +933,10 @@ static bool roman_inside(int32_t n, uint32_t yy, uint64_t limit) {
 }
 
 __attribute__((visibility("default"))) void roman_border(CxMutSlice_u32 pixels, size_t stride, Cx_RomanBounds * clip, Cx_RomanBox * outer, Cx_RomanBox * inner, uint32_t argb) {
+    roman_border_with(pixels, stride, clip, outer, inner, argb, NULL, false);
+}
+
+__attribute__((visibility("default"))) void roman_border_with(CxMutSlice_u32 pixels, size_t stride, Cx_RomanBounds * clip, Cx_RomanBox * outer, Cx_RomanBox * inner, uint32_t argb, void (*span_fn)(uint32_t *, int32_t, int32_t, uint32_t, int32_t), bool subtract) {
     Cx_RomanBounds a = { 0 };
     Cx_RomanBounds__init_defaults(&a);
     Cx_RomanBounds b = { 0 };
@@ -924,8 +946,26 @@ __attribute__((visibility("default"))) void roman_border(CxMutSlice_u32 pixels, 
     Cx_RomanBounds area = { 0 };
     Cx_RomanBounds__init_defaults(&area);
     Cx_RomanBounds__crop((Cx_RomanBounds *)(&area), clip, (&a));
-    if (((((((!Cx_RomanBounds__visible((Cx_RomanBounds *)(&area))) || (!Cx_RomanBounds__visible((Cx_RomanBounds *)(&b)))) || (((&b))->left < ((&a))->left)) || (((&b))->top < ((&a))->top)) || (((&b))->right > ((&a))->right)) || (((&b))->bottom > ((&a))->bottom))) {
+    if ((!Cx_RomanBounds__visible((Cx_RomanBounds *)(&area)))) {
         return;
+    }
+    if ((!subtract)) {
+        if ((((((!Cx_RomanBounds__visible((Cx_RomanBounds *)(&b))) || (((&b))->left < ((&a))->left)) || (((&b))->top < ((&a))->top)) || (((&b))->right > ((&a))->right)) || (((&b))->bottom > ((&a))->bottom))) {
+            return;
+        }
+    }
+    else {
+        if ((((((!Cx_RomanBounds__visible((Cx_RomanBounds *)(&b))) || (((&b))->right <= ((&area))->left)) || (((&b))->left >= ((&area))->right)) || (((&b))->bottom <= ((&area))->top)) || (((&b))->top >= ((&area))->bottom))) {
+            uint32_t src0 = roman_premultiply(argb);
+            if ((src0 == 0u)) {
+                return;
+            }
+            Cx_RomanArcs only_arcs = { 0 };
+            Cx_RomanArcs__init_defaults(&only_arcs);
+            Cx_RomanArcs__prepare((Cx_RomanArcs *)(&only_arcs), outer, (&a));
+            Cx_RomanArcs__draw_with((Cx_RomanArcs *)(&only_arcs), pixels, stride, (&area), (&a), src0, span_fn);
+            return;
+        }
     }
     Cx_RomanArcs out_arcs = { 0 };
     Cx_RomanArcs__init_defaults(&out_arcs);
@@ -946,9 +986,9 @@ __attribute__((visibility("default"))) void roman_border(CxMutSlice_u32 pixels, 
     int32_t end_y = ((fold_y) ? ((sy / 2)) : (((&area))->bottom));
     int32_t end_x = ((fold_x) ? ((sx / 2)) : (((&area))->right));
     for (int32_t y = (((&area))->top >> 4); ((y * 16) < end_y); (y++)) {
-        uint32_t * row = (&((pixels).ptr[cx_bounds_check((size_t)((((size_t)(y)) * stride)), (pixels).len, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 259u)]));
+        uint32_t * row = (&((pixels).ptr[cx_bounds_check((size_t)((((size_t)(y)) * stride)), (pixels).len, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 288u)]));
         int32_t other_y = ((fold_y) ? ((((sy >> 4) - 1) - y)) : (y));
-        uint32_t * other = (&((pixels).ptr[cx_bounds_check((size_t)((((size_t)(other_y)) * stride)), (pixels).len, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 261u)]));
+        uint32_t * other = (&((pixels).ptr[cx_bounds_check((size_t)((((size_t)(other_y)) * stride)), (pixels).len, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 290u)]));
         int32_t first = roman_max(((&area))->top, (y * 16));
         int32_t last = roman_min(((&area))->bottom, ((y * 16) + 16));
         int32_t count = (last - first);
@@ -977,6 +1017,7 @@ __attribute__((visibility("default"))) void roman_border(CxMutSlice_u32 pixels, 
         int32_t q_out_r = ((&area))->left;
         int32_t span_l = ((&area))->right;
         int32_t span_r = ((&area))->left;
+        bool row_covered = subtract;
         for (int32_t i = 0; (i < count); (i++)) {
             int32_t sy = (first + i);
             int32_t up = (sy - ((&a))->top);
@@ -985,8 +1026,8 @@ __attribute__((visibility("default"))) void roman_border(CxMutSlice_u32 pixels, 
             int32_t hi = ((mirror) ? (lo) : ((((up < ((&(((&out_arcs))->tr)))->ry)) ? (Cx_RomanArc__inset((Cx_RomanArc *)(&(((&out_arcs))->tr)), up)) : (Cx_RomanArc__inset((Cx_RomanArc *)(&(((&out_arcs))->br)), down)))));
             int32_t pl = roman_max(((&area))->left, (((&a))->left + lo));
             int32_t pr = roman_min(((&area))->right, (((&a))->right - hi));
-            ((((&p))->left)[cx_bounds_check((size_t)(i), (size_t)16, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 298u)]) = pl;
-            ((((&p))->right)[cx_bounds_check((size_t)(i), (size_t)16, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 299u)]) = pr;
+            ((((&p))->left)[cx_bounds_check((size_t)(i), (size_t)16, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 328u)]) = pl;
+            ((((&p))->right)[cx_bounds_check((size_t)(i), (size_t)16, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 329u)]) = pr;
             if ((pl > p_in_l)) {
                 p_in_l = pl;
             }
@@ -1006,16 +1047,21 @@ __attribute__((visibility("default"))) void roman_border(CxMutSlice_u32 pixels, 
                 int32_t w = ((((&b))->bottom - 1) - sy);
                 int32_t ql = (((&b))->left + (((v < ((&(((&in_arcs))->tl)))->ry)) ? (Cx_RomanArc__inset((Cx_RomanArc *)(&(((&in_arcs))->tl)), v)) : (Cx_RomanArc__inset((Cx_RomanArc *)(&(((&in_arcs))->bl)), w))));
                 int32_t qr = ((mirror) ? ((((&b))->right - (ql - ((&b))->left))) : ((((&b))->right - (((v < ((&(((&in_arcs))->tr)))->ry)) ? (Cx_RomanArc__inset((Cx_RomanArc *)(&(((&in_arcs))->tr)), v)) : (Cx_RomanArc__inset((Cx_RomanArc *)(&(((&in_arcs))->br)), w))))));
-                ((((&q))->left)[cx_bounds_check((size_t)(i), (size_t)16, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 312u)]) = ql;
-                ((((&q))->right)[cx_bounds_check((size_t)(i), (size_t)16, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 313u)]) = qr;
+                ((((&q))->left)[cx_bounds_check((size_t)(i), (size_t)16, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 342u)]) = ql;
+                ((((&q))->right)[cx_bounds_check((size_t)(i), (size_t)16, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 343u)]) = qr;
+                if (((pl < pr) && ((ql > pl) || (qr < pr)))) {
+                    row_covered = false;
+                }
                 int32_t cql = roman_max(((&area))->left, ql);
                 int32_t cqr = roman_min(((&area))->right, qr);
                 if ((cql < cqr)) {
-                    if ((cql < span_l)) {
-                        span_l = cql;
-                    }
-                    if ((cqr > span_r)) {
-                        span_r = cqr;
+                    if ((!subtract)) {
+                        if ((cql < span_l)) {
+                            span_l = cql;
+                        }
+                        if ((cqr > span_r)) {
+                            span_r = cqr;
+                        }
                     }
                     if ((cql < q_out_l)) {
                         q_out_l = cql;
@@ -1026,19 +1072,22 @@ __attribute__((visibility("default"))) void roman_border(CxMutSlice_u32 pixels, 
                 }
             }
             else {
-                ((((&q))->left)[cx_bounds_check((size_t)(i), (size_t)16, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 323u)]) = 0;
-                ((((&q))->right)[cx_bounds_check((size_t)(i), (size_t)16, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 324u)]) = 0;
+                ((((&q))->left)[cx_bounds_check((size_t)(i), (size_t)16, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 356u)]) = ((&area))->right;
+                ((((&q))->right)[cx_bounds_check((size_t)(i), (size_t)16, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 357u)]) = ((&area))->left;
+                if ((pl < pr)) {
+                    row_covered = false;
+                }
             }
-            hole_l = roman_max(hole_l, roman_max(((((&q))->left)[cx_bounds_check((size_t)(i), (size_t)16, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 326u)]), pl));
-            hole_r = roman_min(hole_r, roman_min(((((&q))->right)[cx_bounds_check((size_t)(i), (size_t)16, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 327u)]), pr));
+            hole_l = roman_max(hole_l, roman_max(((((&q))->left)[cx_bounds_check((size_t)(i), (size_t)16, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 360u)]), pl));
+            hole_r = roman_min(hole_r, roman_min(((((&q))->right)[cx_bounds_check((size_t)(i), (size_t)16, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 361u)]), pr));
         }
-        if ((span_l >= span_r)) {
+        if (((span_l >= span_r) || row_covered)) {
             continue;
         }
         if (((last <= ((&b))->top) || (first >= ((&b))->bottom))) {
-            Cx_RomanBand__blend((Cx_RomanBand *)(&p), row, count, src);
+            Cx_RomanBand__blend_with((Cx_RomanBand *)(&p), row, count, src, span_fn);
             if (fold_y) {
-                Cx_RomanBand__blend((Cx_RomanBand *)(&p), other, count, src);
+                Cx_RomanBand__blend_with((Cx_RomanBand *)(&p), other, count, src, span_fn);
             }
             continue;
         }
@@ -1055,32 +1104,64 @@ __attribute__((visibility("default"))) void roman_border(CxMutSlice_u32 pixels, 
                 continue;
             }
             if (((x >= solid_l0) && (x < solid_l1))) {
-                roman_span(row, x, solid_l1, src, full_cov);
-                if (fold_y) {
-                    roman_span(other, x, solid_l1, src, full_cov);
+                if (((span_fn != NULL) && ((solid_l1 - x) >= 4))) {
+                    span_fn(row, x, solid_l1, src, full_cov);
+                    if (fold_y) {
+                        span_fn(other, x, solid_l1, src, full_cov);
+                    }
+                }
+                else {
+                    roman_span(row, x, solid_l1, src, full_cov);
+                    if (fold_y) {
+                        roman_span(other, x, solid_l1, src, full_cov);
+                    }
                 }
                 if (fold_x) {
                     int32_t mx0 = ((sx >> 4) - solid_l1);
                     int32_t mx1 = ((sx >> 4) - x);
-                    roman_span(row, mx0, mx1, src, full_cov);
-                    if (fold_y) {
-                        roman_span(other, mx0, mx1, src, full_cov);
+                    if (((span_fn != NULL) && ((mx1 - mx0) >= 4))) {
+                        span_fn(row, mx0, mx1, src, full_cov);
+                        if (fold_y) {
+                            span_fn(other, mx0, mx1, src, full_cov);
+                        }
+                    }
+                    else {
+                        roman_span(row, mx0, mx1, src, full_cov);
+                        if (fold_y) {
+                            roman_span(other, mx0, mx1, src, full_cov);
+                        }
                     }
                 }
                 x = solid_l1;
                 continue;
             }
             if (((x >= solid_r0) && (x < solid_r1))) {
-                roman_span(row, x, solid_r1, src, full_cov);
-                if (fold_y) {
-                    roman_span(other, x, solid_r1, src, full_cov);
+                if (((span_fn != NULL) && ((solid_r1 - x) >= 4))) {
+                    span_fn(row, x, solid_r1, src, full_cov);
+                    if (fold_y) {
+                        span_fn(other, x, solid_r1, src, full_cov);
+                    }
+                }
+                else {
+                    roman_span(row, x, solid_r1, src, full_cov);
+                    if (fold_y) {
+                        roman_span(other, x, solid_r1, src, full_cov);
+                    }
                 }
                 if (fold_x) {
                     int32_t mx0 = ((sx >> 4) - solid_r1);
                     int32_t mx1 = ((sx >> 4) - x);
-                    roman_span(row, mx0, mx1, src, full_cov);
-                    if (fold_y) {
-                        roman_span(other, mx0, mx1, src, full_cov);
+                    if (((span_fn != NULL) && ((mx1 - mx0) >= 4))) {
+                        span_fn(row, mx0, mx1, src, full_cov);
+                        if (fold_y) {
+                            span_fn(other, mx0, mx1, src, full_cov);
+                        }
+                    }
+                    else {
+                        roman_span(row, mx0, mx1, src, full_cov);
+                        if (fold_y) {
+                            roman_span(other, mx0, mx1, src, full_cov);
+                        }
                     }
                 }
                 x = solid_r1;
@@ -1089,12 +1170,25 @@ __attribute__((visibility("default"))) void roman_border(CxMutSlice_u32 pixels, 
             int32_t left = roman_max((x * 16), ((&area))->left);
             int32_t right = roman_min(((x * 16) + 16), ((&area))->right);
             int32_t samples = 0;
-            for (int32_t i = 0; (i < count); (i++)) {
-                int32_t l = roman_max(((((&p))->left)[cx_bounds_check((size_t)(i), (size_t)16, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 375u)]), left);
-                int32_t r = roman_min(((((&p))->right)[cx_bounds_check((size_t)(i), (size_t)16, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 376u)]), right);
-                int32_t u = roman_max(((((&q))->left)[cx_bounds_check((size_t)(i), (size_t)16, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 377u)]), left);
-                int32_t v = roman_min(((((&q))->right)[cx_bounds_check((size_t)(i), (size_t)16, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 378u)]), right);
-                samples += ((roman_max(0, (r - l)) + roman_max(0, (v - u))) - (2 * roman_max(0, (roman_min(r, v) - roman_max(l, u)))));
+            if (subtract) {
+                for (int32_t i = 0; (i < count); (i++)) {
+                    int32_t l = roman_max(((((&p))->left)[cx_bounds_check((size_t)(i), (size_t)16, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 430u)]), left);
+                    int32_t r = roman_min(((((&p))->right)[cx_bounds_check((size_t)(i), (size_t)16, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 431u)]), right);
+                    if ((l < r)) {
+                        int32_t u = roman_max(((((&q))->left)[cx_bounds_check((size_t)(i), (size_t)16, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 433u)]), l);
+                        int32_t v = roman_min(((((&q))->right)[cx_bounds_check((size_t)(i), (size_t)16, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 434u)]), r);
+                        samples += ((r - l) - roman_max(0, (v - u)));
+                    }
+                }
+            }
+            else {
+                for (int32_t i = 0; (i < count); (i++)) {
+                    int32_t l = roman_max(((((&p))->left)[cx_bounds_check((size_t)(i), (size_t)16, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 440u)]), left);
+                    int32_t r = roman_min(((((&p))->right)[cx_bounds_check((size_t)(i), (size_t)16, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 441u)]), right);
+                    int32_t u = roman_max(((((&q))->left)[cx_bounds_check((size_t)(i), (size_t)16, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 442u)]), left);
+                    int32_t v = roman_min(((((&q))->right)[cx_bounds_check((size_t)(i), (size_t)16, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 443u)]), right);
+                    samples += ((roman_max(0, (r - l)) + roman_max(0, (v - u))) - (2 * roman_max(0, (roman_min(r, v) - roman_max(l, u)))));
+                }
             }
             if ((samples > 0)) {
                 uint32_t s = (((samples >= 256)) ? (src) : (roman_scale(src, ((uint32_t)((((samples * 255) + 128) >> 8))))));
@@ -1122,13 +1216,13 @@ __attribute__((visibility("default"))) void roman_polyline(CxMutSlice_u32 pixels
     if (((((points).len < 2) || (!((width > 0) && (width <= 4096)))) || ((color >> 24) == 0u))) {
         return;
     }
-    float x0 = ((&(((points).ptr[cx_bounds_check((size_t)(0), (points).len, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 403u)]))))->x;
+    float x0 = ((&(((points).ptr[cx_bounds_check((size_t)(0), (points).len, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 469u)]))))->x;
     float x1 = x0;
-    float y0 = ((&(((points).ptr[cx_bounds_check((size_t)(0), (points).len, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 405u)]))))->y;
+    float y0 = ((&(((points).ptr[cx_bounds_check((size_t)(0), (points).len, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 471u)]))))->y;
     float y1 = y0;
     for (size_t i = 0; (i < (points).len); (i++)) {
-        float x = ((&(((points).ptr[cx_bounds_check((size_t)(i), (points).len, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 408u)]))))->x;
-        float y = ((&(((points).ptr[cx_bounds_check((size_t)(i), (points).len, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 409u)]))))->y;
+        float x = ((&(((points).ptr[cx_bounds_check((size_t)(i), (points).len, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 474u)]))))->x;
+        float y = ((&(((points).ptr[cx_bounds_check((size_t)(i), (points).len, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 475u)]))))->y;
         if ((!((((x >= (-1048576)) && (x <= 1048576)) && (y >= (-1048576))) && (y <= 1048576)))) {
             return;
         }
@@ -1156,7 +1250,7 @@ __attribute__((visibility("default"))) void roman_polyline(CxMutSlice_u32 pixels
     int32_t bottom = roman_min((((clip)->bottom + 15) >> 4), (((int32_t)((y1 + r))) + 1));
     float half = 0.5;
     for (int32_t y = top; (y < bottom); (y++)) {
-        uint32_t * row = (&((pixels).ptr[cx_bounds_check((size_t)((((size_t)(y)) * stride)), (pixels).len, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 427u)]));
+        uint32_t * row = (&((pixels).ptr[cx_bounds_check((size_t)((((size_t)(y)) * stride)), (pixels).len, "/Volumes/disk-ultra/dev/language-cx/libs/roman/src/roman/raster/coverage.cx", 493u)]));
         for (int32_t x = left; (x < right); (x++)) {
             float d = roman_distance2(points, (((float)(x)) + half), (((float)(y)) + half));
             if ((d > outer)) {
@@ -1431,6 +1525,7 @@ static int blend_over8(uint32_t *dst,const uint32_t *src,const uint32_t *mask,in
                 continue;
             }
             if((p0|p1|p2|p3|p4|p5|p6|p7)==0u)continue;
+            __builtin_prefetch(dst+x+32,1,0);
 #else
             uint32x4_t s0=vld1q_u32(src+x), s1=vld1q_u32(src+x+4);
             uint32x4_t aand=vandq_u32(s0,s1);
@@ -2221,7 +2316,138 @@ static inline void neon_fill_u32(uint32_t *dst,int32_t n,uint32_t col)
     for(;i<n;i++)dst[i]=col;
 }
 
-static void neon_sample_radial_d2_row(uint32_t *row,const uint32_t *d2_lut,
+static inline void neon_over4_px(uint32_t *dst,uint8x8_t s01,uint8x8_t s23,uint8x8_t a_idx,uint8_t opacity)
+{
+    if(opacity<255u){
+        uint8x8_t op=vdup_n_u8(opacity);
+        s01=scaled(s01,op);
+        s23=scaled(s23,op);
+    }
+    uint8x8_t a01=vtbl1_u8(s01,a_idx);
+    uint8x8_t a23=vtbl1_u8(s23,a_idx);
+    uint8x16_t d=vld1q_u8((const uint8_t *)dst);
+    uint8x8_t r01=vadd_u8(s01,scaled(vget_low_u8(d),vmvn_u8(a01)));
+    uint8x8_t r23=vadd_u8(s23,scaled(vget_high_u8(d),vmvn_u8(a23)));
+    vst1q_u8((uint8_t *)dst,vcombine_u8(r01,r23));
+}
+
+static __attribute__((noinline)) void neon_over_radial_d2_row(uint32_t *dst,const uint32_t *d2_lut,
+                                    float u0,float du,float v0,float dv,
+                                    float r0_sq,float inv_dr2,int32_t count)
+{
+    int32_t s_begin=0, s_end=count;
+    uint32_t edge_col=d2_lut[1024];
+    if(dv==0.0f){
+        float v2=v0*v0;
+        if(v2>=1.0f){
+            if(edge_col)roman_span(dst,0,count,edge_col,256);
+            return;
+        }
+        if(du>0.0f){
+            float u_out=__builtin_sqrtf(1.0f-v2);
+            if(u0<-u_out){
+                float lead_f=(-u_out-u0)/du;
+                int32_t lead=lead_f>=(float)count?count:(lead_f>0.0f?(int32_t)lead_f:0);
+                if(lead>0){
+                    if(edge_col)roman_span(dst,0,lead,edge_col,256);
+                    s_begin=lead;
+                }
+            }
+            float u_last=u0+du*(float)(count-1);
+            if(u_last>u_out){
+                float keep_f=(u_out-u0)/du+2.0f;
+                int32_t keep=keep_f>=(float)count?count:(keep_f<=(float)s_begin?s_begin:(int32_t)keep_f);
+                if(keep<count){
+                    if(edge_col)roman_span(dst,keep,count,edge_col,256);
+                    s_end=keep;
+                }
+            }
+        }
+    }
+    static const uint8_t a_tbl[8]={3,3,3,3,7,7,7,7};
+    uint8x8_t a_idx=vld1_u8(a_tbl);
+    float sc=1024.0f*inv_dr2;
+    float bs=0.5f-r0_sq*sc;
+    float32x4_t vscale=vdupq_n_f32(sc), vbias=vdupq_n_f32(bs);
+    float32x4_t vhalf=vdupq_n_f32(0.5f), vmax=vdupq_n_f32(1024.5f);
+    int32_t idx_buf[256];
+    int32_t pos=s_begin;
+    while(pos+4<=s_end){
+        int32_t chunk=(s_end-pos)&~3;
+        if(chunk>256)chunk=256;
+        float cu=u0+du*(float)pos;
+        float u_init[4]={cu,cu+du,cu+2*du,cu+3*du};
+        float32x4_t vu=vld1q_f32(u_init), vdu4=vdupq_n_f32(4.0f*du);
+        float32x4_t vu2=vaddq_f32(vu,vdu4), vdu8=vdupq_n_f32(8.0f*du);
+        int32_t k=0;
+        if(dv==0.0f){
+            float32x4_t vv2=vdupq_n_f32(v0*v0);
+            for(;k+8<=chunk;k+=8){
+                float32x4_t d2a=vmlaq_f32(vv2,vu,vu);
+                float32x4_t d2b=vmlaq_f32(vv2,vu2,vu2);
+                vst1q_s32(idx_buf+k,  vcvtq_s32_f32(vminq_f32(vmaxq_f32(vmlaq_f32(vbias,d2a,vscale),vhalf),vmax)));
+                vst1q_s32(idx_buf+k+4,vcvtq_s32_f32(vminq_f32(vmaxq_f32(vmlaq_f32(vbias,d2b,vscale),vhalf),vmax)));
+                vu=vaddq_f32(vu,vdu8); vu2=vaddq_f32(vu2,vdu8);
+            }
+            for(;k+4<=chunk;k+=4){
+                float32x4_t d2=vmlaq_f32(vv2,vu,vu);
+                vst1q_s32(idx_buf+k,vcvtq_s32_f32(vminq_f32(vmaxq_f32(vmlaq_f32(vbias,d2,vscale),vhalf),vmax)));
+                vu=vaddq_f32(vu,vdu4);
+            }
+        }else{
+            float cv=v0+dv*(float)pos;
+            float v_init[4]={cv,cv+dv,cv+2*dv,cv+3*dv};
+            float32x4_t vv=vld1q_f32(v_init), vdv4=vdupq_n_f32(4.0f*dv);
+            float32x4_t vv2=vaddq_f32(vv,vdv4), vdv8=vdupq_n_f32(8.0f*dv);
+            for(;k+8<=chunk;k+=8){
+                float32x4_t d2a=vmlaq_f32(vmulq_f32(vu,vu),vv,vv);
+                float32x4_t d2b=vmlaq_f32(vmulq_f32(vu2,vu2),vv2,vv2);
+                vst1q_s32(idx_buf+k,  vcvtq_s32_f32(vminq_f32(vmaxq_f32(vmlaq_f32(vbias,d2a,vscale),vhalf),vmax)));
+                vst1q_s32(idx_buf+k+4,vcvtq_s32_f32(vminq_f32(vmaxq_f32(vmlaq_f32(vbias,d2b,vscale),vhalf),vmax)));
+                vu=vaddq_f32(vu,vdu8); vv=vaddq_f32(vv,vdv8);
+                vu2=vaddq_f32(vu2,vdu8); vv2=vaddq_f32(vv2,vdv8);
+            }
+            for(;k+4<=chunk;k+=4){
+                float32x4_t d2=vmlaq_f32(vmulq_f32(vu,vu),vv,vv);
+                vst1q_s32(idx_buf+k,vcvtq_s32_f32(vminq_f32(vmaxq_f32(vmlaq_f32(vbias,d2,vscale),vhalf),vmax)));
+                vu=vaddq_f32(vu,vdu4); vv=vaddq_f32(vv,vdv4);
+            }
+        }
+        uint32_t *dst_p=dst+pos;
+        for(int32_t j=0;j<chunk;j+=4){
+#if !defined(__aarch64__)
+            __builtin_prefetch(dst_p+j+32,1,0);
+#endif
+            uint32_t s0=d2_lut[idx_buf[j  ]];
+            uint32_t s1=d2_lut[idx_buf[j+1]];
+            uint32_t s2=d2_lut[idx_buf[j+2]];
+            uint32_t s3=d2_lut[idx_buf[j+3]];
+            uint32_t sor=s0|s1|s2|s3;
+            if(!sor)continue;
+            if(((s0&s1&s2&s3)&0xff000000u)==0xff000000u ||
+               (dst_p[j]|dst_p[j+1]|dst_p[j+2]|dst_p[j+3])==0u){
+                dst_p[j  ]=s0; dst_p[j+1]=s1; dst_p[j+2]=s2; dst_p[j+3]=s3;
+                continue;
+            }
+            uint32x2_t p01=vset_lane_u32(s1,vdup_n_u32(s0),1);
+            uint32x2_t p23=vset_lane_u32(s3,vdup_n_u32(s2),1);
+            neon_over4_px(dst_p+j,vreinterpret_u8_u32(p01),vreinterpret_u8_u32(p23),a_idx,255u);
+        }
+        pos+=chunk;
+    }
+    for(;pos<s_end;pos++){
+        float u=u0+du*(float)pos, v=v0+dv*(float)pos;
+        float t=(u*u+v*v)*sc+bs;
+        int32_t idx=t<=0.5f?0:(t>=1024.5f?1024:(int32_t)t);
+        uint32_t s=d2_lut[idx];
+        if(s){
+            uint32_t inv=255u-(s>>24);
+            dst[pos]=inv?s+roman_scale(dst[pos],inv):s;
+        }
+    }
+}
+
+static __attribute__((noinline)) void neon_sample_radial_d2_row(uint32_t *row,const uint32_t *d2_lut,
                                       float u0,float du,float v0,float dv,
                                       float r0_sq,float inv_dr2,int32_t count)
 {
@@ -2762,25 +2988,138 @@ static inline bool neon_row_opaque(const uint32_t *row,int32_t n)
     return (m&0xff000000u)==0xff000000u;
 }
 
-static inline void neon_over4_px(uint32_t *dst,uint8x8_t s01,uint8x8_t s23,uint8x8_t a_idx,uint8_t opacity)
-{
-    if(opacity<255u){
-        uint8x8_t op=vdup_n_u8(opacity);
-        s01=scaled(s01,op);
-        s23=scaled(s23,op);
-    }
-    uint8x8_t a01=vtbl1_u8(s01,a_idx);
-    uint8x8_t a23=vtbl1_u8(s23,a_idx);
-    uint8x16_t d=vld1q_u8((const uint8_t *)dst);
-    uint8x8_t r01=vadd_u8(s01,scaled(vget_low_u8(d),vmvn_u8(a01)));
-    uint8x8_t r23=vadd_u8(s23,scaled(vget_high_u8(d),vmvn_u8(a23)));
-    vst1q_u8((uint8_t *)dst,vcombine_u8(r01,r23));
-}
-
 /* Fused NEON bilinear horizontal sampler + Porter-Duff OVER (exact Q24 coords).
  * Keeps fx in NEON lanes, pre-blends vertical rows on upscales (bit-exact), and
  * bypasses dst reads / OVER blending when the source rows are opaque. */
-static void neon_blend_scaled_row(uint32_t *dst,const uint32_t *src,int32_t sw,int32_t sh,
+static inline uint8x16_t neon_bilerp_vrow4_down(const int16_t *vrow,size_t x0,size_t x1,
+                                                size_t x2,size_t x3,int16x4_t vfx8)
+{
+    int16x8_t w01=vcombine_s16(vdup_lane_s16(vfx8,0),vdup_lane_s16(vfx8,1));
+    int16x8_t w23=vcombine_s16(vdup_lane_s16(vfx8,2),vdup_lane_s16(vfx8,3));
+    int16x8_t lo01=vcombine_s16(vld1_s16(vrow+x0),vld1_s16(vrow+x1));
+    int16x8_t hi01=vcombine_s16(vld1_s16(vrow+x0+4),vld1_s16(vrow+x1+4));
+    int16x8_t lo23=vcombine_s16(vld1_s16(vrow+x2),vld1_s16(vrow+x3));
+    int16x8_t hi23=vcombine_s16(vld1_s16(vrow+x2+4),vld1_s16(vrow+x3+4));
+    uint8x8_t p01=vshrn_n_u16(vreinterpretq_u16_s16(vaddq_s16(lo01,vqdmulhq_s16(vsubq_s16(hi01,lo01),w01))),7);
+    uint8x8_t p23=vshrn_n_u16(vreinterpretq_u16_s16(vaddq_s16(lo23,vqdmulhq_s16(vsubq_s16(hi23,lo23),w23))),7);
+    return vcombine_u8(p01,p23);
+}
+
+static __attribute__((noinline)) void neon_vrow_bilerp_copy_up(uint32_t *dst,const int16_t *vrow,
+                                                               int32_t n,uint32_t u32,uint32_t du32)
+{
+    uint32_t u_init[4]={u32,u32+du32,u32+2*du32,u32+3*du32};
+    uint32x4_t vu=vld1q_u32(u_init), vdu4=vdupq_n_u32(4*du32), vmask8=vdupq_n_u32(0x7f00u);
+    uint32_t *end=dst+n;
+    for(;dst<end;dst+=4){
+        size_t x0=(u32>>24)*4; u32+=du32;
+        size_t x1=(u32>>24)*4; u32+=du32;
+        size_t x2=(u32>>24)*4; u32+=du32;
+        size_t x3=(u32>>24)*4; u32+=du32;
+        int16x4_t vfx8=vreinterpret_s16_u16(vmovn_u32(vandq_u32(vshrq_n_u32(vu,9),vmask8)));
+        vu=vaddq_u32(vu,vdu4);
+        vst1q_u8((uint8_t *)dst,neon_bilerp_vrow4_fx8(vrow,x0,x1,x2,x3,vfx8));
+    }
+}
+
+static __attribute__((noinline)) void neon_vrow_bilerp_copy_down(uint32_t *dst,const int16_t *vrow,
+                                                                 int32_t n,uint32_t u32,uint32_t du32)
+{
+    uint32_t u_init[4]={u32,u32+du32,u32+2*du32,u32+3*du32};
+    uint32x4_t vu=vld1q_u32(u_init), vdu4=vdupq_n_u32(4*du32), vmask8=vdupq_n_u32(0x7f00u);
+    uint32_t *end=dst+n;
+    for(;dst<end;dst+=4){
+        size_t x0=(u32>>24)*4; u32+=du32;
+        size_t x1=(u32>>24)*4; u32+=du32;
+        size_t x2=(u32>>24)*4; u32+=du32;
+        size_t x3=(u32>>24)*4; u32+=du32;
+        int16x4_t vfx8=vreinterpret_s16_u16(vmovn_u32(vandq_u32(vshrq_n_u32(vu,9),vmask8)));
+        vu=vaddq_u32(vu,vdu4);
+        vst1q_u8((uint8_t *)dst,neon_bilerp_vrow4_down(vrow,x0,x1,x2,x3,vfx8));
+    }
+}
+
+static __attribute__((noinline)) void neon_vrow_bilerp_over_up(uint32_t *dst,const int16_t *vrow,
+                                                               int32_t n,uint32_t u32,uint32_t du32,
+                                                               uint8_t opacity)
+{
+    static const uint8_t a_tbl[8]={3,3,3,3,7,7,7,7};
+    uint8x8_t a_idx=vld1_u8(a_tbl);
+    uint32_t u_init[4]={u32,u32+du32,u32+2*du32,u32+3*du32};
+    uint32x4_t vu=vld1q_u32(u_init), vdu4=vdupq_n_u32(4*du32), vmask8=vdupq_n_u32(0x7f00u);
+    uint32_t *end=dst+n;
+    if(opacity==255u){
+        for(;dst<end;dst+=4){
+#if !defined(__aarch64__)
+            __builtin_prefetch(dst+32,1,0);
+#endif
+            size_t x0=(u32>>24)*4; u32+=du32;
+            size_t x1=(u32>>24)*4; u32+=du32;
+            size_t x2=(u32>>24)*4; u32+=du32;
+            size_t x3=(u32>>24)*4; u32+=du32;
+            int16x4_t vfx8=vreinterpret_s16_u16(vmovn_u32(vandq_u32(vshrq_n_u32(vu,9),vmask8)));
+            vu=vaddq_u32(vu,vdu4);
+            uint8x16_t p=neon_bilerp_vrow4_fx8(vrow,x0,x1,x2,x3,vfx8);
+            neon_over4_px(dst,vget_low_u8(p),vget_high_u8(p),a_idx,255u);
+        }
+    }else{
+        for(;dst<end;dst+=4){
+#if !defined(__aarch64__)
+            __builtin_prefetch(dst+32,1,0);
+#endif
+            size_t x0=(u32>>24)*4; u32+=du32;
+            size_t x1=(u32>>24)*4; u32+=du32;
+            size_t x2=(u32>>24)*4; u32+=du32;
+            size_t x3=(u32>>24)*4; u32+=du32;
+            int16x4_t vfx8=vreinterpret_s16_u16(vmovn_u32(vandq_u32(vshrq_n_u32(vu,9),vmask8)));
+            vu=vaddq_u32(vu,vdu4);
+            uint8x16_t p=neon_bilerp_vrow4_fx8(vrow,x0,x1,x2,x3,vfx8);
+            neon_over4_px(dst,vget_low_u8(p),vget_high_u8(p),a_idx,opacity);
+        }
+    }
+}
+
+static __attribute__((noinline)) void neon_vrow_bilerp_over_down(uint32_t *dst,const int16_t *vrow,
+                                                                 int32_t n,uint32_t u32,uint32_t du32,
+                                                                 uint8_t opacity)
+{
+    static const uint8_t a_tbl[8]={3,3,3,3,7,7,7,7};
+    uint8x8_t a_idx=vld1_u8(a_tbl);
+    uint32_t u_init[4]={u32,u32+du32,u32+2*du32,u32+3*du32};
+    uint32x4_t vu=vld1q_u32(u_init), vdu4=vdupq_n_u32(4*du32), vmask8=vdupq_n_u32(0x7f00u);
+    uint32_t *end=dst+n;
+    if(opacity==255u){
+        for(;dst<end;dst+=4){
+#if !defined(__aarch64__)
+            __builtin_prefetch(dst+32,1,0);
+#endif
+            size_t x0=(u32>>24)*4; u32+=du32;
+            size_t x1=(u32>>24)*4; u32+=du32;
+            size_t x2=(u32>>24)*4; u32+=du32;
+            size_t x3=(u32>>24)*4; u32+=du32;
+            int16x4_t vfx8=vreinterpret_s16_u16(vmovn_u32(vandq_u32(vshrq_n_u32(vu,9),vmask8)));
+            vu=vaddq_u32(vu,vdu4);
+            uint8x16_t p=neon_bilerp_vrow4_down(vrow,x0,x1,x2,x3,vfx8);
+            neon_over4_px(dst,vget_low_u8(p),vget_high_u8(p),a_idx,255u);
+        }
+    }else{
+        for(;dst<end;dst+=4){
+#if !defined(__aarch64__)
+            __builtin_prefetch(dst+32,1,0);
+#endif
+            size_t x0=(u32>>24)*4; u32+=du32;
+            size_t x1=(u32>>24)*4; u32+=du32;
+            size_t x2=(u32>>24)*4; u32+=du32;
+            size_t x3=(u32>>24)*4; u32+=du32;
+            int16x4_t vfx8=vreinterpret_s16_u16(vmovn_u32(vandq_u32(vshrq_n_u32(vu,9),vmask8)));
+            vu=vaddq_u32(vu,vdu4);
+            uint8x16_t p=neon_bilerp_vrow4_down(vrow,x0,x1,x2,x3,vfx8);
+            neon_over4_px(dst,vget_low_u8(p),vget_high_u8(p),a_idx,opacity);
+        }
+    }
+}
+
+static __attribute__((noinline)) void neon_blend_scaled_row(uint32_t *dst,const uint32_t *src,int32_t sw,int32_t sh,
                                   size_t sstride,int32_t count,int64_t uq,int64_t duq,int64_t vq,
                                   uint8_t opacity)
 {
@@ -2873,7 +3212,7 @@ static void neon_blend_scaled_row(uint32_t *dst,const uint32_t *src,int32_t sw,i
                     i+=4; ix+=4; uq+=4LL<<24;
                 }
             }
-        }else if(sw<=255 && uq>=0 && uq<limit && duq<(1LL<<31)){
+        }else if(sw<=255 && uq>=0 && uq<limit && duq<(1LL<<31) && (!fy || (opaque && count-i>=sw*2))){
             uint32_t u32=(uint32_t)uq, du32=(uint32_t)duq, lim32=(uint32_t)limit;
             uint32_t u_init[4]={u32,u32+du32,u32+2*du32,u32+3*du32};
             uint32x4_t vu=vld1q_u32(u_init), vdu4=vdupq_n_u32(4*du32), vmask=vdupq_n_u32(127);
@@ -2909,7 +3248,7 @@ static void neon_blend_scaled_row(uint32_t *dst,const uint32_t *src,int32_t sw,i
                         i+=4;
                     }
                 }
-            }else if(count-i>=sw*2){
+            }else{
                 int16_t vrow[256*4];
                 int32_t sx=0;
                 for(;sx+2<=sw;sx+=2){
@@ -2923,73 +3262,14 @@ static void neon_blend_scaled_row(uint32_t *dst,const uint32_t *src,int32_t sw,i
                     uint16x8_t v=vmlal_u8(vmull_u8(a0,v_ify8),a1,v_fy8);
                     vst1_s16(vrow+sx*4,vreinterpret_s16_u16(vget_low_u16(v)));
                 }
-                uint32x4_t vmask8=vdupq_n_u32(0x7f00u);
-                if(opaque){
-                    while(i+4<=count && u32<lim32){
-                        size_t x0=(u32>>24)*4; u32+=du32;
-                        size_t x1=(u32>>24)*4; u32+=du32;
-                        size_t x2=(u32>>24)*4; u32+=du32;
-                        size_t x3=(u32>>24)*4; u32+=du32;
-                        int16x4_t vfx8=vreinterpret_s16_u16(vmovn_u32(vandq_u32(vshrq_n_u32(vu,9),vmask8)));
-                        vu=vaddq_u32(vu,vdu4);
-                        vst1q_u8((uint8_t *)(dst+i),neon_bilerp_vrow4_fx8(vrow,x0,x1,x2,x3,vfx8));
-                        i+=4;
-                    }
-                }else{
-                    uint32_t tmp[240];
-                    while(i+4<=count && u32<lim32){
-                        int32_t i0=i, t=0;
-                        while(t<240 && i+4<=count && u32<lim32){
-                            size_t x0=(u32>>24)*4; u32+=du32;
-                            size_t x1=(u32>>24)*4; u32+=du32;
-                            size_t x2=(u32>>24)*4; u32+=du32;
-                            size_t x3=(u32>>24)*4; u32+=du32;
-                            int16x4_t vfx8=vreinterpret_s16_u16(vmovn_u32(vandq_u32(vshrq_n_u32(vu,9),vmask8)));
-                            vu=vaddq_u32(vu,vdu4);
-                            vst1q_u8((uint8_t *)(tmp+t),neon_bilerp_vrow4_fx8(vrow,x0,x1,x2,x3,vfx8));
-                            t+=4; i+=4;
-                        }
-                        roman_over_row(dst+i0,tmp,t,opacity);
-                    }
-                }
-            }else if(opaque){
-                while(i+4<=count && u32<lim32){
-                    size_t x0=u32>>24; u32+=du32;
-                    size_t x1=u32>>24; u32+=du32;
-                    size_t x2=u32>>24; u32+=du32;
-                    size_t x3=u32>>24; u32+=du32;
-#if !defined(__aarch64__)
-                    __builtin_prefetch(row0+x3+8,0,0);
-                    __builtin_prefetch(row1+x3+8,0,0);
-#endif
-                    int16x4_t vfx=vreinterpret_s16_u16(vmovn_u32(vandq_u32(vshrq_n_u32(vu,17),vmask)));
-                    vu=vaddq_u32(vu,vdu4);
-                    uint16x4_t p0=neon_bilerp_lane(row0+x0,row1+x0,vfx,0,v_fy8,v_ify8);
-                    uint16x4_t p1=neon_bilerp_lane(row0+x1,row1+x1,vfx,1,v_fy8,v_ify8);
-                    uint16x4_t p2=neon_bilerp_lane(row0+x2,row1+x2,vfx,2,v_fy8,v_ify8);
-                    uint16x4_t p3=neon_bilerp_lane(row0+x3,row1+x3,vfx,3,v_fy8,v_ify8);
-                    vst1q_u8((uint8_t *)(dst+i),vcombine_u8(vmovn_u16(vcombine_u16(p0,p1)),vmovn_u16(vcombine_u16(p2,p3))));
-                    i+=4;
-                }
-            }else{
-                while(i+4<=count && u32<lim32){
-                    size_t x0=u32>>24; u32+=du32;
-                    size_t x1=u32>>24; u32+=du32;
-                    size_t x2=u32>>24; u32+=du32;
-                    size_t x3=u32>>24; u32+=du32;
-#if !defined(__aarch64__)
-                    __builtin_prefetch(row0+x3+8,0,0);
-                    __builtin_prefetch(row1+x3+8,0,0);
-                    __builtin_prefetch(dst+i+16,1,0);
-#endif
-                    int16x4_t vfx=vreinterpret_s16_u16(vmovn_u32(vandq_u32(vshrq_n_u32(vu,17),vmask)));
-                    vu=vaddq_u32(vu,vdu4);
-                    uint16x4_t p0=neon_bilerp_lane(row0+x0,row1+x0,vfx,0,v_fy8,v_ify8);
-                    uint16x4_t p1=neon_bilerp_lane(row0+x1,row1+x1,vfx,1,v_fy8,v_ify8);
-                    uint16x4_t p2=neon_bilerp_lane(row0+x2,row1+x2,vfx,2,v_fy8,v_ify8);
-                    uint16x4_t p3=neon_bilerp_lane(row0+x3,row1+x3,vfx,3,v_fy8,v_ify8);
-                    neon_over4_px(dst+i,vmovn_u16(vcombine_u16(p0,p1)),vmovn_u16(vcombine_u16(p2,p3)),a_idx,opacity);
-                    i+=4;
+                int32_t n_whole=((count-i)&~3);
+                int32_t max_w=(int32_t)((lim32-1u-u32)/(4u*du32)+1u)*4;
+                if(max_w<n_whole)n_whole=max_w;
+                if(n_whole>0){
+                    if(du32<(1u<<24))neon_vrow_bilerp_copy_up(dst+i,vrow,n_whole,u32,du32);
+                    else neon_vrow_bilerp_copy_down(dst+i,vrow,n_whole,u32,du32);
+                    u32+=(uint32_t)n_whole*du32;
+                    i+=n_whole;
                 }
             }
             uq=(int64_t)u32;
@@ -3041,13 +3321,16 @@ static void neon_blend_scaled_row(uint32_t *dst,const uint32_t *src,int32_t sw,i
                     }
                 }
             }else if(steps>0 && duq<=(2LL<<24)){
-                /* Rebase each <=120-dst-px chunk to local uint32_t Q24 (vlen<=255, fits in 2 KB L1!). */
+                /* Rebase each L1-sized chunk to local uint32_t Q24 (vlen<=255, fits in 2 KB L1).
+                 * For translucent rows, do a zero-stall GPR alpha scan in 32-px chunks BEFORE
+                 * building vrow so transparent chunks skip all NEON work and opaque chunks direct-store. */
                 int16_t vrow[256*4];
                 uint32_t du32=(uint32_t)duq;
-                uint32x4_t vmask8=vdupq_n_u32(0x7f00u);
+                bool is_down=duq>=(1LL<<24);
+                int32_t chunk_px=opaque?120:64;
                 int64_t u_cur=uq;
                 while(i<loop_end){
-                    int32_t chunk_end=i+120;
+                    int32_t chunk_end=i+chunk_px;
                     if(chunk_end>loop_end)chunk_end=loop_end;
                     int32_t sx0=(int32_t)(u_cur>>24);
                     int64_t u_end=u_cur+(int64_t)(chunk_end-i-1)*duq;
@@ -3056,8 +3339,39 @@ static void neon_blend_scaled_row(uint32_t *dst,const uint32_t *src,int32_t sw,i
                     int32_t vlen=sx1-sx0+1;
                     if(vlen>256)break;
                     const uint32_t *r0p=row0+sx0, *r1p=row1+sx0;
+                    uint32_t u32=(uint32_t)(u_cur&0xffffffLL);
+                    int32_t n_chunk=chunk_end-i;
+                    bool chunk_copy=opaque;
+                    if(!opaque){
+                        int32_t mid=vlen>>1, last=vlen-1;
+                        uint32_t q_or =r0p[0]|r1p[0]|r0p[mid]|r1p[mid]|r0p[last]|r1p[last];
+                        uint32_t q_and=r0p[0]&r1p[0]&r0p[mid]&r1p[mid]&r0p[last]&r1p[last];
+                        if(!q_or){
+                            bool all_zero=true;
+                            for(int32_t s=0;s<vlen;s++){
+                                if((r0p[s]|r1p[s])!=0u){all_zero=false;break;}
+                            }
+                            if(all_zero){
+                                i=chunk_end;
+                                u_cur+=(int64_t)n_chunk*duq;
+                                continue;
+                            }
+                        }else if((q_and&0xff000000u)==0xff000000u && opacity==255u){
+                            bool all_opq=true;
+                            for(int32_t s=0;s<vlen;s++){
+                                if(((r0p[s]&r1p[s])&0xff000000u)!=0xff000000u){all_opq=false;break;}
+                            }
+                            chunk_copy=all_opq;
+                        }
+                    }
                     int32_t sx=0;
                     for(;sx+2<=vlen;sx+=2){
+#if !defined(__aarch64__)
+                        if((sx&15)==0){
+                            __builtin_prefetch(r0p+sx+16,0,0);
+                            __builtin_prefetch(r1p+sx+16,0,0);
+                        }
+#endif
                         uint16x8_t v=vmlal_u8(vmull_u8(vld1_u8((const uint8_t *)(r0p+sx)),v_ify8),
                                               vld1_u8((const uint8_t *)(r1p+sx)),v_fy8);
                         vst1q_s16(vrow+sx*4,vreinterpretq_s16_u16(v));
@@ -3068,32 +3382,14 @@ static void neon_blend_scaled_row(uint32_t *dst,const uint32_t *src,int32_t sw,i
                         uint16x8_t v=vmlal_u8(vmull_u8(a0,v_ify8),a1,v_fy8);
                         vst1_s16(vrow+sx*4,vreinterpret_s16_u16(vget_low_u16(v)));
                     }
-                    uint32_t u32=(uint32_t)(u_cur&0xffffffLL);
-                    int32_t n_chunk=chunk_end-i;
-                    if(opaque){
-                        for(;i<chunk_end;i+=4){
-                            size_t x0=(u32>>24)*4; u32+=du32;
-                            size_t x1=(u32>>24)*4; u32+=du32;
-                            size_t x2=(u32>>24)*4; u32+=du32;
-                            size_t x3=(u32>>24)*4; u32+=du32;
-                            int16x4_t vfx8=vreinterpret_s16_u16(vmovn_u32(vandq_u32(vshrq_n_u32(vu,9),vmask8)));
-                            vu=vaddq_u32(vu,vdu4);
-                            vst1q_u8((uint8_t *)(dst+i),neon_bilerp_vrow4_fx8(vrow,x0,x1,x2,x3,vfx8));
-                        }
+                    if(chunk_copy){
+                        if(is_down)neon_vrow_bilerp_copy_down(dst+i,vrow,n_chunk,u32,du32);
+                        else neon_vrow_bilerp_copy_up(dst+i,vrow,n_chunk,u32,du32);
                     }else{
-                        uint32_t tmp[120];
-                        int32_t i0=i, t=0;
-                        for(;i<chunk_end;i+=4,t+=4){
-                            size_t x0=(u32>>24)*4; u32+=du32;
-                            size_t x1=(u32>>24)*4; u32+=du32;
-                            size_t x2=(u32>>24)*4; u32+=du32;
-                            size_t x3=(u32>>24)*4; u32+=du32;
-                            int16x4_t vfx8=vreinterpret_s16_u16(vmovn_u32(vandq_u32(vshrq_n_u32(vu,9),vmask8)));
-                            vu=vaddq_u32(vu,vdu4);
-                            vst1q_u8((uint8_t *)(tmp+t),neon_bilerp_vrow4_fx8(vrow,x0,x1,x2,x3,vfx8));
-                        }
-                        roman_over_row(dst+i0,tmp,t,opacity);
+                        if(is_down)neon_vrow_bilerp_over_down(dst+i,vrow,n_chunk,u32,du32,opacity);
+                        else neon_vrow_bilerp_over_up(dst+i,vrow,n_chunk,u32,du32,opacity);
                     }
+                    i=chunk_end;
                     u_cur+=(int64_t)n_chunk*duq;
                 }
                 ui=(uint32_t)(u_cur>>24); uf=(uint32_t)(u_cur&0xffffffLL);
@@ -3164,6 +3460,7 @@ static inline void simd_clear_u32(uint32_t *ptr, size_t count, uint32_t val)
 }
 #define simd_blend_scaled_row neon_blend_scaled_row
 #define simd_sample_radial_d2_row neon_sample_radial_d2_row
+#define simd_over_radial_d2_row neon_over_radial_d2_row
 #elif defined(ROMAN_SSE2)
 /* x86 / x86-64 SSE2 (with optional SSSE3 fast paths).
  * Four associated channels (little-endian BGRA), exact round(x / 255).
@@ -3969,6 +4266,22 @@ static void sse2_sample_radial_d2_row(uint32_t *row, const uint32_t *d2_lut,
     }
 }
 
+static void sse2_over_radial_d2_row(uint32_t *dst, const uint32_t *d2_lut,
+                                    float u0, float du, float v0, float dv,
+                                    float r0_sq, float inv_dr2, int32_t count)
+{
+    uint32_t buf[256];
+    int32_t pos = 0;
+    while (pos < count) {
+        int32_t n = count - pos;
+        if (n > 256) n = 256;
+        sse2_sample_radial_d2_row(buf, d2_lut, u0 + du * (float)pos, du,
+                                  v0 + dv * (float)pos, dv, r0_sq, inv_dr2, n);
+        roman_over_row(dst + pos, buf, n, 255u);
+        pos += n;
+    }
+}
+
 void roman_sample_strip_ramp(Cx_RomanInk *ink, uint32_t *ramp, uint32_t *row,
                              int32_t x, int32_t y, int32_t count)
 {
@@ -4371,6 +4684,7 @@ static inline void simd_clear_u32(uint32_t *ptr, size_t count, uint32_t val)
 }
 #define simd_blend_scaled_row sse2_blend_scaled_row
 #define simd_sample_radial_d2_row sse2_sample_radial_d2_row
+#define simd_over_radial_d2_row sse2_over_radial_d2_row
 #endif
 
 #endif /* ROMAN_PLATFORM_SIMD_H */
@@ -4524,7 +4838,11 @@ void roman_fill_box(RomanTarget dst, RomanWindow clip, const RomanShape *box,
     Cx_RomanBox shape = shape_of(box);
     if (hole) {
         Cx_RomanBox inner = shape_of(hole);
+#ifdef ROMAN_SIMD
+        roman_border_with(view.pixels, view.stride, &view.bounds, &shape, &inner, argb, roman_span, false);
+#else
         Cx_Roman__border(&view, &shape, &inner, argb);
+#endif
         return;
     }
 #ifdef ROMAN_SIMD
@@ -4547,18 +4865,43 @@ void roman_fill_box(RomanTarget dst, RomanWindow clip, const RomanShape *box,
     if (mid_top < mid_bot && ((area.right >> 4) - ((area.left + 15) >> 4)) >= 4) {
         if (area.top < mid_top) {
             Cx_RomanBounds cap = {area.left, area.top, area.right, mid_top};
-            Cx_RomanArcs__draw(&arcs, view.pixels, view.stride, &cap, &b, src);
+            Cx_RomanArcs__draw_with(&arcs, view.pixels, view.stride, &cap, &b, src, roman_span);
         }
         Cx_RomanBounds mid = {area.left, mid_top, area.right, mid_bot};
         simd_fill_band(dst.pixels, dst.stride, mid, src);
         if (mid_bot < area.bottom) {
             Cx_RomanBounds cap = {area.left, mid_bot, area.right, area.bottom};
-            Cx_RomanArcs__draw(&arcs, view.pixels, view.stride, &cap, &b, src);
+            Cx_RomanArcs__draw_with(&arcs, view.pixels, view.stride, &cap, &b, src, roman_span);
         }
         return;
     }
+    Cx_RomanArcs__draw_with(&arcs, view.pixels, view.stride, &area, &b, src, roman_span);
+    return;
 #endif
     Cx_Roman__fill(&view, &shape, argb);
+#endif
+}
+
+void roman_fill_box_diff(RomanTarget dst, RomanWindow clip, const RomanShape *box,
+                         const RomanShape *hole, uint32_t argb)
+{
+    if (!box) return;
+    if (!hole) { roman_fill_box(dst, clip, box, NULL, argb); return; }
+#ifdef ROMAN_LITE
+    Cx_RomanBounds clip_b = {0};
+    if (!lite_bounds(dst, clip, &clip_b) || (argb >> 24) == 0u) return;
+    CxMutSlice_u32 pixels = {dst.pixels, (size_t)dst.height * dst.stride};
+    Cx_RomanBox shape = shape_of(box), inner = shape_of(hole);
+    roman_border_with(pixels, (size_t)dst.stride, &clip_b, &shape, &inner, argb, NULL, true);
+#else
+    Cx_Roman view = view_of(dst, clip);
+    if (!Cx_RomanBounds__visible(&view.bounds)) return;
+    Cx_RomanBox shape = shape_of(box), inner = shape_of(hole);
+#ifdef ROMAN_SIMD
+    roman_border_with(view.pixels, view.stride, &view.bounds, &shape, &inner, argb, roman_span, true);
+#else
+    roman_border_with(view.pixels, view.stride, &view.bounds, &shape, &inner, argb, NULL, true);
+#endif
 #endif
 }
 
@@ -5178,6 +5521,24 @@ void roman_gradient_box(RomanTarget dst,RomanWindow clip,const RomanShape *box,R
             float fy_rad=(float)(y+oy)+0.5f;
             float vy_rad=brush.d*fy_rad+brush.f;
             bool row_d2_ok=use_d2_radial && (brush.fr>=0.08f || (brush.b==0.0f && vy_rad*vy_rad>=d2_r0_sq));
+            bool row_d2_split=false;
+            int d2_in_l=rx1, d2_in_r=rx0;
+            if(use_d2_radial && !row_d2_ok && brush.b==0.0f && brush.a>0.0f){
+                float rem_in=d2_r0_sq-vy_rad*vy_rad;
+                if(rem_in>0.0f){
+                    float u_in=__builtin_sqrtf(rem_in);
+                    float base=-brush.c*fy_rad-brush.e;
+                    float in0_f=(base-u_in)/brush.a-0.5f-(float)ox;
+                    float in1_f=(base+u_in)/brush.a-0.5f-(float)ox+1.0f;
+                    int il=in0_f<=(float)rx0?rx0:(in0_f>=(float)rx1?rx1:(int)__builtin_floorf(in0_f));
+                    int ir=in1_f<=(float)rx0?rx0:(in1_f>=(float)rx1?rx1:(int)__builtin_ceilf(in1_f));
+                    if(il>rx0 || ir<rx1){
+                        row_d2_split=true;
+                        d2_in_l=il;
+                        d2_in_r=ir;
+                    }
+                }
+            }
             for(int x=rx0;x<rx1;){
                 bool unmasked=(!row_partial && x>=mid_l && x<mid_r);
                 int seg_end=unmasked?mid_r:(x<mid_l && mid_l<mid_r?mid_l:rx1);
@@ -5186,18 +5547,31 @@ void roman_gradient_box(RomanTarget dst,RomanWindow clip,const RomanShape *box,R
                     x=seg_end;
                     continue;
                 }
-                int n=roman_tile_size(seg_end-x,STRIP);
+                bool seg_d2_ok=row_d2_ok;
+                if(row_d2_split){
+                    if(x<d2_in_l){
+                        if(d2_in_l<seg_end)seg_end=d2_in_l;
+                        seg_d2_ok=true;
+                    }else if(x<d2_in_r){
+                        if(d2_in_r<seg_end)seg_end=d2_in_r;
+                        seg_d2_ok=false;
+                    }else{
+                        seg_d2_ok=true;
+                    }
+                }
                 uint32_t *dst_row=row_base+x;
-                if(all_opaque && unmasked){
-                    if(row_d2_ok){
-                        float fx_rad=(float)(x+ox)+0.5f;
-                        float u0=brush.a*fx_rad+brush.c*fy_rad+brush.e;
-                        float v0=brush.b*fx_rad+vy_rad;
+                bool copy_dst=all_opaque || brush.dst_empty;
+                if(unmasked && seg_d2_ok){
+                    int full_n=seg_end-x;
+                    float fx_rad=(float)(x+ox)+0.5f;
+                    float u0=brush.a*fx_rad+brush.c*fy_rad+brush.e;
+                    float v0=brush.b*fx_rad+vy_rad;
+                    if(copy_dst){
 #ifdef ROMAN_SIMD
-                        simd_sample_radial_d2_row(dst_row,d2_lut,u0,brush.a,v0,brush.b,d2_r0_sq,d2_inv_dr2,n);
+                        simd_sample_radial_d2_row(dst_row,d2_lut,u0,brush.a,v0,brush.b,d2_r0_sq,d2_inv_dr2,full_n);
 #else
                         float sc=1024.0f*d2_inv_dr2, bs=0.5f-d2_r0_sq*sc;
-                        for(int i=0;i<n;i++){
+                        for(int i=0;i<full_n;i++){
                             float u=u0+brush.a*(float)i, v=v0+brush.b*(float)i;
                             float t=(u*u+v*v)*sc+bs;
                             int idx=t<=0.5f?0:(t>=1024.5f?1024:(int)t);
@@ -5205,14 +5579,34 @@ void roman_gradient_box(RomanTarget dst,RomanWindow clip,const RomanShape *box,R
                         }
 #endif
                     }else{
-                        roman_sample_strip_ramp(&ink,ramp,dst_row,x+ox,y+oy,n);
+#ifdef ROMAN_SIMD
+                        simd_over_radial_d2_row(dst_row,d2_lut,u0,brush.a,v0,brush.b,d2_r0_sq,d2_inv_dr2,full_n);
+#else
+                        float sc=1024.0f*d2_inv_dr2, bs=0.5f-d2_r0_sq*sc;
+                        for(int i=0;i<full_n;i++){
+                            float u=u0+brush.a*(float)i, v=v0+brush.b*(float)i;
+                            float t=(u*u+v*v)*sc+bs;
+                            int idx=t<=0.5f?0:(t>=1024.5f?1024:(int)t);
+                            uint32_t s=d2_lut[idx];
+                            if(s){
+                                uint32_t inv=255u-(s>>24);
+                                dst_row[i]=inv?s+roman_scale(dst_row[i],inv):s;
+                            }
+                        }
+#endif
                     }
+                    x+=full_n;
+                    continue;
+                }
+                int n=roman_tile_size(seg_end-x,STRIP);
+                if(copy_dst && unmasked){
+                    roman_sample_strip_ramp(&ink,ramp,dst_row,x+ox,y+oy,n);
                     x+=n;
                     continue;
                 }
                 if(vert_linear){
                     for(int i=0;i<n;i++)colors[i]=vcol;
-                }else if(row_d2_ok){
+                }else if(seg_d2_ok){
                     float fx_rad=(float)(x+ox)+0.5f;
                     float u0=brush.a*fx_rad+brush.c*fy_rad+brush.e;
                     float v0=brush.b*fx_rad+vy_rad;
