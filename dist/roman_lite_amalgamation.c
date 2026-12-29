@@ -58,6 +58,7 @@ static inline void *cx_slice_clone_bytes(const void *ptr, size_t len, size_t ele
 #endif /* CX_RUNTIME_H */
 
 #if defined(__clang__) || defined(__GNUC__)
+#define ROMAN_NOINLINE __attribute__((noinline))
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function"
 #pragma GCC diagnostic ignored "-Wunused-parameter"
@@ -66,6 +67,8 @@ static inline void *cx_slice_clone_bytes(const void *ptr, size_t len, size_t ele
 #if defined(__clang__)
 #pragma GCC diagnostic ignored "-Wparentheses-equality"
 #endif
+#else
+#define ROMAN_NOINLINE
 #endif
 /* Keep generated CX names and slice layouts private to this translation unit. */
 #if defined(NDEBUG) && !defined(CX_NO_BOUNDS_CHECK)
@@ -5705,8 +5708,8 @@ void roman_draw_image_ex(RomanTarget dst, RomanWindow clip, RomanTarget src, Rom
         bool q24_ok = false;
         int32_t x0_anchor = 0;
         int64_t uq0_anchor = 0, duq_anchor = 0;
-        double sy_d = (double)src.height / (double)h;
-        double sx_d = (double)src.width / (double)w;
+        double sy_d = (double)((float)src.height / h);
+        double sx_d = (double)((float)src.width / w);
         x0_anchor = (int32_t)r.left;
         if ((float)x0_anchor > r.left) x0_anchor--;
         double u_base = ((double)x0_anchor + 0.5 - (double)r.left) * sx_d - (nearest ? 0.0 : 0.5);
@@ -5990,16 +5993,38 @@ void roman_draw_line(RomanTarget dst, RomanWindow clip, const RomanVertex *point
                      float x, float y, float width, uint32_t color)
 {
     if (!points || count < 2 || count > ROMAN_LINE_MAX) return;
+#ifdef ROMAN_LITE
     Cx_RomanPoint line[ROMAN_LINE_MAX];
     for (size_t i=0; i<count; i++) line[i]=(Cx_RomanPoint){points[i].x-x,points[i].y-y};
-#ifdef ROMAN_LITE
     Cx_RomanBounds clip_b = {0};
     if (!lite_bounds(dst, clip, &clip_b)) return;
     CxMutSlice_u32 pixels = {dst.pixels, (size_t)dst.height * dst.stride};
     roman_polyline(pixels, (size_t)dst.stride, &clip_b, (CxMutSlice_RomanPoint){line,count}, width, color);
 #else
-    Cx_Roman view = view_of(dst,clip);
-    Cx_Roman__polyline(&view,(CxMutSlice_RomanPoint){line,count},width,color);
+    if (!(width > 0.0f && width <= 4096.0f) || (color >> 24) == 0u) return;
+    Cx_Roman view = view_of(dst, clip);
+    if (!Cx_RomanBounds__visible(&view.bounds)) return;
+    Cx_RomanEdge edges[ROMAN_LINE_MAX];
+    Cx_RomanPath path = {0};
+    Cx_RomanPath__attach(&path, (CxMutSlice_RomanEdge){edges, ROMAN_LINE_MAX});
+    Cx_RomanPath__move_to(&path, points[0].x - x, points[0].y - y);
+    for (size_t i = 1; i < count; i++) {
+        Cx_RomanPath__line_to(&path, points[i].x - x, points[i].y - y);
+    }
+    Cx_RomanPath__finish(&path, false);
+    if (!Cx_RomanPath__ready(&path)) return;
+    if (path.count == 0) {
+        Cx_RomanPoint line[ROMAN_LINE_MAX];
+        for (size_t i = 0; i < count; i++) line[i] = (Cx_RomanPoint){points[i].x - x, points[i].y - y};
+        Cx_Roman__polyline(&view, (CxMutSlice_RomanPoint){line, count}, width, color);
+        return;
+    }
+    Cx_RomanInk ink = {0};
+    ink.color = roman_premultiply(color);
+#ifdef ROMAN_SIMD
+    ink.span_fn = roman_span;
+#endif
+    roman_raster(view.pixels, view.stride, &view.bounds, &path, &ink, 0, 0, false, width, false);
 #endif
 }
 
@@ -6178,11 +6203,11 @@ void roman_gradient_box(RomanTarget dst,RomanWindow clip,const RomanShape *box,R
         int bot_l=(int)__builtin_ceilf(r.left+box->rx[3]), bot_r=(int)__builtin_floorf(r.right-box->rx[2]);
         bool use_d2_radial=brush.radial && !brush.dither && brush.spread==0 &&
                            brush.fx==0.0f && brush.fy==0.0f && brush.fr>=0.0f && brush.fr<1.0f &&
-                           ramp!=NULL && (y1-y0)*(x1-x0)>=2048;
+                           ramp!=NULL && (r.right-r.left)*(r.bottom-r.top)>=2048.0f;
         uint32_t d2_lut[1025];
         float d2_r0_sq=0.0f, d2_inv_dr2=1.0f;
         if(use_d2_radial){
-            float r_split=brush.fr>=0.08f?brush.fr:0.08f;
+            float r_split=brush.fr>=0.25f?brush.fr:0.25f;
             d2_r0_sq=r_split*r_split;
             float dr2=1.0f-d2_r0_sq;
             d2_inv_dr2=1.0f/dr2;
@@ -6246,7 +6271,7 @@ void roman_gradient_box(RomanTarget dst,RomanWindow clip,const RomanShape *box,R
             }
             float fy_rad=(float)(y+oy)+0.5f;
             float vy_rad=brush.d*fy_rad+brush.f;
-            bool row_d2_ok=use_d2_radial && (brush.fr>=0.08f || (brush.b==0.0f && vy_rad*vy_rad>=d2_r0_sq));
+            bool row_d2_ok=use_d2_radial && (brush.fr>=0.25f || (brush.b==0.0f && vy_rad*vy_rad>=d2_r0_sq));
             bool row_d2_split=false;
             int d2_in_l=rx1, d2_in_r=rx0;
             if(use_d2_radial && !row_d2_ok && brush.b==0.0f && brush.a>0.0f){

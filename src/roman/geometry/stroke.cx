@@ -173,7 +173,7 @@ priv fn emit_join(RomanPath* dst, StrokePen pen, f32 px, f32 py,
     let n1x = -t1y * s * r;
     let n1y = t1x * s * r;
     if join == 1 {
-        // ROUND join: circular fan from n0 to n1.
+        // ROUND join: circular fan from n0 to n1, oriented to match segment body winding.
         let a0 = stroke_atan2(n0y, n0x);
         let a1 = stroke_atan2(n1y, n1x);
         f32 sweep = a1 - a0;
@@ -182,11 +182,12 @@ priv fn emit_join(RomanPath* dst, StrokePen pen, f32 px, f32 py,
         if s < 0 {
             while sweep < 0 { sweep += twopi; }
             while sweep > pi { sweep -= twopi; }
+            emit_round_arc(dst, pen, px, py, a1, -sweep);
         } else {
             while sweep > 0 { sweep -= twopi; }
             while sweep < -pi { sweep += twopi; }
+            emit_round_arc(dst, pen, px, py, a0, sweep);
         }
-        emit_round_arc(dst, pen, px, py, a0, sweep);
         return;
     }
     let ox0 = px + pen.to_dev_x(n0x, n0y);
@@ -203,14 +204,23 @@ priv fn emit_join(RomanPath* dst, StrokePen pen, f32 px, f32 py,
             let by = (n0y + n1y) / denom;
             let mx = px + pen.to_dev_x(bx, by);
             let my = py + pen.to_dev_y(bx, by);
-            emit_quad(dst, px, py, ox0, oy0, mx, my, ox1, oy1);
+            if s < 0 {
+                emit_quad(dst, px, py, ox1, oy1, mx, my, ox0, oy0);
+            } else {
+                emit_quad(dst, px, py, ox0, oy0, mx, my, ox1, oy1);
+            }
             return;
         }
     }
-    // BEVEL join (or miter fallback): triangle (px,py) -> (ox0,oy0) -> (ox1,oy1).
+    // BEVEL join (or miter fallback), oriented to match segment body winding.
     dst->move_to(px, py);
-    dst->line_to(ox0, oy0);
-    dst->line_to(ox1, oy1);
+    if s < 0 {
+        dst->line_to(ox1, oy1);
+        dst->line_to(ox0, oy0);
+    } else {
+        dst->line_to(ox0, oy0);
+        dst->line_to(ox1, oy1);
+    }
     dst->finish(true);
 }
 

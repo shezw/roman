@@ -99,6 +99,7 @@ static inline void *cx_slice_clone_bytes(const void *ptr, size_t len, size_t ele
 #endif /* CX_RUNTIME_H */
 
 #if defined(__clang__) || defined(__GNUC__)
+#define ROMAN_NOINLINE __attribute__((noinline))
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function"
 #pragma GCC diagnostic ignored "-Wunused-parameter"
@@ -107,15 +108,21 @@ static inline void *cx_slice_clone_bytes(const void *ptr, size_t len, size_t ele
 #if defined(__clang__)
 #pragma GCC diagnostic ignored "-Wparentheses-equality"
 #endif
+#else
+#define ROMAN_NOINLINE
 #endif
 EOF
 
         # Emit c/roman.c with #include "roman-generated.inc" and #include "platform/simd.h" expanded inline.
+        # Keep mutually-exclusive raster branches noinline so MCU builds do not merge sibling stack frames.
         awk -v inc="$inc_file" -v plat="$lib/c/platform" '
             /^[[:space:]]*#include[[:space:]]*"roman\.h"/ { next }
             /^[[:space:]]*#include[[:space:]]*"roman-generated\.inc"/ {
                 while ((getline line < inc) > 0) {
                     if (line ~ /^[[:space:]]*#include[[:space:]]*"cx_runtime\.h"/) continue
+                    if (line ~ /^static void (raster_with_ramp|raster_fill_fast|raster_stroke_fast|raster_multi_op_fast|raster_nested_clip_fast|eval_nested_operand_overflow)\(/) {
+                        line = "ROMAN_NOINLINE " line
+                    }
                     print line
                 }
                 close(inc)

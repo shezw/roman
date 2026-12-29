@@ -1258,7 +1258,40 @@ priv fn raster_multi_op_fast(u32[] pixels, usize stride, RomanPath path, RomanIn
     }
 }
 
-// Nested boolean clip tree rasterizer (up to 16 nested union/intersection scopes).
+// Exact delta-accumulation fallback for a nested-clip operand with >= 128 crossings.
+// Processes arbitrary crossing counts across a 64-pixel (512-subcol) strip without dropping edges.
+priv fn eval_nested_operand_overflow(RomanPath path, usize begin, usize end_ei, f32 ry,
+                                     i32 sx, i32 sub_end, bool odd, u32* opbits) {
+    f32 half = 0.5;
+    i16[512] delta;
+    for (i32 k = 0; k < sub_end; k++) { delta[k] = 0; }
+    for (usize ei = begin; ei < end_ei; ei++) {
+        let e = path.edges[ei];
+        if e.y == e.v || (e.y <= ry) == (e.v <= ry) { continue; }
+        let at = e.x + (ry - e.y) / (e.v - e.y) * (e.u - e.x);
+        let col = (at - (sx as <f32>)) * 8;
+        if col > (sub_end as <f32>) { continue; }
+        i32 idx = 0;
+        if col > half {
+            idx = col as <i32>;
+            if col - (idx as <f32>) > half { idx++; }
+        }
+        if idx >= sub_end { continue; }
+        if e.y < e.v { delta[idx]++; } else { delta[idx]--; }
+    }
+    let words = (sub_end + 31) >> 5;
+    for (i32 w = 0; w < words; w++) { opbits[w] = 0u; }
+    i32 winding = 0;
+    for (i32 k = 0; k < sub_end; k++) {
+        winding += delta[k] as <i32>;
+        let inside = odd ? (winding & 1) != 0 : winding != 0;
+        if inside { opbits[k >> 5] |= 1u << (k & 31); }
+    }
+}
+
+// Nested boolean clip tree rasterizer (root + up to 31 nested union/intersection scopes).
+// Uses 64-pixel strips (16 words/level) for 2x depth at half stack size, with exact
+// overflow fallback when an operand has >= 128 crossings on a sub-scanline.
 // Marker edges have rule == 3: head 1=push union, 2=push inter, 3=pop.
 priv fn raster_nested_clip_fast(u32[] pixels, usize stride, RomanPath path, RomanInk ink, u32*? ramp,
                                 i32 left, i32 right, i32 top, i32 bottom,
@@ -1267,10 +1300,10 @@ priv fn raster_nested_clip_fast(u32[] pixels, usize stride, RomanPath path, Roma
     f32 half = 0.5;
     f32 inv16 = 0.0625;
     i32[128] xs;
-    u32[1024] stk; // 16 levels * 64 words (256 px * 8 subcols = 2048 bits per level)
-    u8[16] smode;  // 0 = union, 1 = inter
-    u32[64] opbits;
-    i16[256] cov;
+    u32[512] stk; // 32 levels * 16 words (64 px * 8 subcols = 512 bits per level)
+    u8[32] smode; // 0 = union, 1 = inter
+    u32[16] opbits;
+    i16[64] cov;
     for (i32 y = y_start; y < y_end; y++) {
         i32 sy0 = 1;
         while sy0 < 16 && y * 16 + sy0 < top { sy0 += 2; }
@@ -1278,8 +1311,8 @@ priv fn raster_nested_clip_fast(u32[] pixels, usize stride, RomanPath path, Roma
         while sy1 >= sy0 && y * 16 + sy1 >= bottom { sy1 -= 2; }
         if sy0 > sy1 { continue; }
         u32* row = &pixels[((y - oy) as <usize>) * stride];
-        for (i32 sx = x_start; sx < x_end; sx += 256) {
-            let strip_end = sx + 256 < x_end ? sx + 256 : x_end;
+        for (i32 sx = x_start; sx < x_end; sx += 64) {
+            let strip_end = sx + 64 < x_end ? sx + 64 : x_end;
             let strip_right = strip_end * 16 < right ? strip_end * 16 : right;
             let sub_end = (strip_right - sx * 16) / 2;
             let sub_start = left > sx * 16 ? (left - sx * 16) / 2 : 0;
@@ -1300,18 +1333,18 @@ priv fn raster_nested_clip_fast(u32[] pixels, usize stride, RomanPath path, Roma
                     if head_e.rule == 3 {
                         ei++;
                         if head_e.head == 1 || head_e.head == 2 {
-                            if sp + 1 < 16 {
+                            if sp + 1 < 32 {
                                 sp++;
                                 let is_inter = head_e.head == 2;
                                 smode[sp] = is_inter ? (1 as <u8>) : (0 as <u8>);
                                 u32 init_v = is_inter ? 0xffffffffu : 0u;
-                                let off = (sp as <usize>) * 64;
+                                let off = (sp as <usize>) * 16;
                                 for (i32 w = 0; w < words; w++) { stk[off + (w as <usize>)] = init_v; }
                             }
                         } else if head_e.head == 3 && sp > 0 {
-                            let c_off = (sp as <usize>) * 64;
+                            let c_off = (sp as <usize>) * 16;
                             sp--;
-                            let p_off = (sp as <usize>) * 64;
+                            let p_off = (sp as <usize>) * 16;
                             if smode[sp] != (0 as <u8>) {
                                 for (i32 w = 0; w < words; w++) {
                                     stk[p_off + (w as <usize>)] &= stk[c_off + (w as <usize>)];
@@ -1329,11 +1362,12 @@ priv fn raster_nested_clip_fast(u32[] pixels, usize stride, RomanPath path, Roma
                     let odd = head_e.rule == 0 ? even_odd : head_e.rule == 2;
                     i32 init_w = 0;
                     i32 m = 0;
+                    bool op_overflow = false;
                     while ei < path.count {
                         let e = path.edges[ei];
                         if ei != begin && e.rule != 0 { break; }
                         ei++;
-                        if e.y == e.v || (e.y <= ry) == (e.v <= ry) { continue; }
+                        if op_overflow || e.y == e.v || (e.y <= ry) == (e.v <= ry) { continue; }
                         let at = e.x + (ry - e.y) / (e.v - e.y) * (e.u - e.x);
                         let col = (at - (sx as <f32>)) * 8;
                         if col > (sub_end as <f32>) { continue; }
@@ -1354,25 +1388,31 @@ priv fn raster_nested_clip_fast(u32[] pixels, usize stride, RomanPath path, Roma
                             }
                             xs[ins] = key;
                             m++;
+                        } else {
+                            op_overflow = true;
                         }
                     }
-                    for (i32 w = 0; w < words; w++) { opbits[w] = 0u; }
-                    i32 wv = init_w;
-                    i32 prev = 0;
-                    i32 j = 0;
-                    while j < m {
-                        let cur = xs[j] >> 1;
-                        let inside = odd ? (wv & 1) != 0 : wv != 0;
-                        if inside { bit_set_range(&opbits[0], prev, cur); }
-                        while j < m && (xs[j] >> 1) == cur {
-                            if (xs[j] & 1) != 0 { wv++; } else { wv--; }
-                            j++;
+                    if op_overflow {
+                        eval_nested_operand_overflow(path, begin, ei, ry, sx, sub_end, odd, &opbits[0]);
+                    } else {
+                        for (i32 w = 0; w < words; w++) { opbits[w] = 0u; }
+                        i32 wv = init_w;
+                        i32 prev = 0;
+                        i32 j = 0;
+                        while j < m {
+                            let cur = xs[j] >> 1;
+                            let inside = odd ? (wv & 1) != 0 : wv != 0;
+                            if inside { bit_set_range(&opbits[0], prev, cur); }
+                            while j < m && (xs[j] >> 1) == cur {
+                                if (xs[j] & 1) != 0 { wv++; } else { wv--; }
+                                j++;
+                            }
+                            prev = cur;
                         }
-                        prev = cur;
+                        let tail_in = odd ? (wv & 1) != 0 : wv != 0;
+                        if tail_in { bit_set_range(&opbits[0], prev, sub_end); }
                     }
-                    let tail_in = odd ? (wv & 1) != 0 : wv != 0;
-                    if tail_in { bit_set_range(&opbits[0], prev, sub_end); }
-                    let p_off = (sp as <usize>) * 64;
+                    let p_off = (sp as <usize>) * 16;
                     if smode[sp] != (0 as <u8>) {
                         for (i32 w = 0; w < words; w++) {
                             stk[p_off + (w as <usize>)] &= opbits[w];

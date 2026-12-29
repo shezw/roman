@@ -181,12 +181,13 @@ bash libs/roman/verify.sh
 2026-12-29，macOS arm64（含 Rosetta x86-64），cxc3，Apple Clang 21.0.0。
 
 - [3 组场景与投影用例](tests/layers_test.cx)覆盖脏块、混合端点、渐变透明度和透明边界。另有 [SIMD 对照测试](tests/platform.c)在 ARM NEON、x86-64 SSE2+SSSE3、x86-64 纯 SSE2 及纯标量 4 种构建下验证全部 28 种合成操作、尾长/透明度、裁剪盒填充、双线性缩放贴图、渐变采样、投影着色（`roman_tint_row`）、3D 透视投影、Q16/盒式/夹紧边界模糊、4×5 颜色矩阵、RGB565（含 Bayer 抖动）、RGBA8888、无锁条带并行一致性与 `RomanAccelOps` 硬件委托回退。
-- [28 组核心用例](tests/roman_test.cx)通过（Release + ASan/UBSan），覆盖基础图形、路径、虚线、二次贝塞尔、描边展开（MITER/BEVEL/ROUND/非等比变换）、锥形渐变及接缝抗锯齿、渐变 4×4 Bayer 抖动、16 层嵌套布尔裁剪、边缘夹紧盒式模糊、精确分数覆盖面积降采样、Mitchell-Netravali 双三次上采样与 RGB565/RGBA8888 转换。
-- [独立 C11 发行测试](examples/c_quickstart.c)在零 CX 头文件路径、`-Wall -Wextra -Werror` 下直接编译 `dist/roman_amalgamation.c` 与 CMake 独立构建均通过。
+- [28 组核心用例](tests/roman_test.cx)通过（Release + ASan/UBSan），覆盖基础图形、路径、虚线、二次贝塞尔、描边展开（MITER/BEVEL/ROUND/非等比变换）、锥形渐变及接缝抗锯齿、渐变 4×4 Bayer 抖动、31 层嵌套布尔裁剪、边缘夹紧盒式模糊、精确分数覆盖面积降采样、Mitchell-Netravali 双三次上采样与 RGB565/RGBA8888 转换。
+- [独立 C11 发行测试](examples/c_quickstart.c)在零 CX 头文件路径、`-Wall -Wextra -Werror` 下分别以 Debug 与 `-O3 -DNDEBUG` Release 编译 `dist/roman_amalgamation.c`，渲染输出逐字节一致。
 - [独立参考](tests/reference.cx)逐点判断椭圆并逐通道计算合成。固定种子 512 组，59,904 个有效像素及 13,824 个行尾位置全部匹配。另有 256 组边框用例逐个采样点判断内外轮廓，覆盖非对称圆角、分数裁剪和半透明底色。两种构建的 960 × 540 样图原始输出一致，并通过固定摘要核对。
 - Cortex-M4 硬浮点目标（`-Oz`，关闭类型表和下标检查，`-fno-math-errno`）：
-  - **全量核心**：`.text` 46,176 B，`.rodata` 176 B，`.ARM.exidx` 2,288 B，`.data` 20 B；`roman_raster` 静态栈帧 2,192 B。
-  - **轻量 MCU 档位（`ROMAN_LITE`，`dist/roman_lite_amalgamation.c`）**：`.text` **6,964 B**（`< 7 KiB`，含圆角矩形/边框/折线/A8 字形墨水/RGB565 抖动/RGBA8888/分块与完整 C API），**零 `__aeabi_d*` 双精度软浮点、零 `floor` / `libm` 符号**。
+  - **全量 CX 核心**（`roman.o`）：`.text` 56,128 B，`.rodata` 112 B，`.ARM.exidx` 2,504 B，`.data` 20 B。
+  - **全量 C 发行单文件**（`dist/roman_amalgamation.c`，含 `ROMAN_NOINLINE` 分支栈隔离）：`roman_raster` 136 B、`raster_dispatch` 64 B，实色普通填充主栈帧 **6,016 B**（136 + 5,880），实色描边 **8,160 B**（136 + 8,024），多操作数 **2,608 B**，嵌套布尔裁剪 **3,136 B**（31 层深度），渐变色表路径另加 2,160 B。
+  - **轻量 MCU 档位（`ROMAN_LITE`，`dist/roman_lite_amalgamation.c`）**：`.text` **8,964 B**（`<= 20 KiB`，含圆角矩形/边框/折线/A8 字形墨水/RGB565 抖动/RGBA8888/分块与 17 个编译期受保护的 Lite C API），**零 `__aeabi_d*` 双精度软浮点、零 `floor` / `libm` 符号**。
 - 仅对原圆角填充路径，按 Clang 的 `.su` 和调用指令，圆角路径 `rect → fill → draw → blend → roman_span` 栈帧合计 56 + 136 + 224 + 56 + 24 = 496 B，已含上述 128 B。此值是静态估算，不含调用方、目标像素、中断或外部运行库，尚未测板上峰值。
 
 ## 路径

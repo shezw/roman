@@ -21,6 +21,7 @@ pub struct RomanPath {
     usize count;
     priv bool invalid;
     priv u8 next_rule;
+    priv u8 clip_depth;
     bool intersection;
     priv usize first;
     priv f32 x;
@@ -34,6 +35,7 @@ pub struct RomanPath {
         self.invalid = false;
         self.intersection = false;
         self.next_rule = 0;
+        self.clip_depth = 0;
         self.first = 0;
         self.x = 0;
         self.y = 0;
@@ -109,10 +111,14 @@ pub struct RomanPath {
     }
 
     fn clip_begin(bool intersection) {
+        if self.clip_depth >= 31 { self.invalid = true; return; }
+        self.clip_depth++;
         self.emit_clip_marker(intersection ? 2 : 1);
     }
 
     fn clip_end() {
+        if self.clip_depth == 0 { self.invalid = true; return; }
+        self.clip_depth--;
         self.emit_clip_marker(3);
     }
 
@@ -206,10 +212,12 @@ pub struct RomanPath {
         usize part = start;
         usize work = 0;
         usize first = 0;
+        usize last_run = 0;
         f64 remain = 0;
         bool join = false;
         bool closed = false;
         bool began = false;
+        bool had_gap = false;
         for (usize i = 0; i < source.count; i++) {
             let e = source.edges[i];
             if e.implicit { continue; }
@@ -217,9 +225,11 @@ pub struct RomanPath {
                 part = start;
                 remain = (lengths[part%n]-phase)*scale;
                 first = self.count;
+                last_run = self.count;
                 closed = e.head == 2;
                 began = false;
                 join = false;
+                had_gap = false;
             }
             let dx = e.u-e.x;
             let dy = e.v-e.y;
@@ -231,6 +241,7 @@ pub struct RomanPath {
                 let end = remain >= len-pos ? len : pos+remain;
                 if (part & 1) == 0 {
                     if self.count >= 8192 { self.invalid = true; return false; }
+                    if !join { last_run = self.count; }
                     if self.count < self.edges.len {
                         let j = self.count;
                         let t = (pos/len) as <f32>;
@@ -248,7 +259,7 @@ pub struct RomanPath {
                     }
                     self.count++;
                     join = true;
-                } else if end > pos { join = false; }
+                } else if end > pos { join = false; had_gap = true; }
                 if remain <= len-pos {
                     part++;
                     remain = lengths[part%n]*scale;
@@ -257,8 +268,33 @@ pub struct RomanPath {
             }
             if closed && began && join && self.count <= self.edges.len &&
                (i+1 == source.count || source.edges[i+1].head != 0) {
-                self.edges[first].head = 0;
-                self.edges[self.count-1].tail = false;
+                if !had_gap {
+                    // Single unbroken closed dash: preserve closed flag (head=2) so
+                    // both raster_stroke_fast and roman_expand_stroke emit the seam join.
+                    self.edges[first].head = 2;
+                    self.edges[self.count-1].tail = false;
+                } else if last_run > first {
+                    // Wrap trailing dash before the first dash so the closing corner
+                    // becomes an interior vertex with a proper join in both stroke paths.
+                    usize a = first; usize b = last_run - 1;
+                    while a < b {
+                        let tmp = self.edges[a]; self.edges[a] = self.edges[b]; self.edges[b] = tmp;
+                        a++; b--;
+                    }
+                    a = last_run; b = self.count - 1;
+                    while a < b {
+                        let tmp = self.edges[a]; self.edges[a] = self.edges[b]; self.edges[b] = tmp;
+                        a++; b--;
+                    }
+                    a = first; b = self.count - 1;
+                    while a < b {
+                        let tmp = self.edges[a]; self.edges[a] = self.edges[b]; self.edges[b] = tmp;
+                        a++; b--;
+                    }
+                    let seam = first + (self.count - last_run);
+                    self.edges[seam - 1].tail = false;
+                    self.edges[seam].head = 0;
+                }
             }
         }
         self.first = self.count;

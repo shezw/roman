@@ -187,24 +187,26 @@ pub struct RomanImage {
     }
 
     // Tile-invariant scaled upright row sampling anchored at floor(r_left).
+    // Uses f32 scale promoted to f64 to match C SIMD Q24 stepping and RomanPhase bit-for-bit.
     fn sample_scaled(u32* out, i32 x, i32 y, i32 count, f32 r_left, f32 r_top, f32 w, f32 h,
                      bool nearest, u32 opacity) {
         if !self.valid() || count <= 0 { return; }
         let sx = (self.width as <f32>) / w;
         let sy = (self.height as <f32>) / h;
+        let sx_d = sx as <f64>;
+        let sy_d = sy as <f64>;
         i32 x0 = r_left as <i32>;
         if (x0 as <f32>) > r_left { x0--; }
         f64 half = 0.5;
         f64 scale = 16777216.0;
         let frac_x = ((x0 as <f64>) + half - (r_left as <f64>));
-        let u_base = frac_x * (sx as <f64>) - (nearest ? 0.0 : half);
-        let v_at = (((y as <f64>) + half - (r_top as <f64>)) * (sy as <f64>)) - (nearest ? 0.0 : half);
-        let du_f = sx as <f64>;
+        let u_base = frac_x * sx_d - (nearest ? 0.0 : half);
+        let v_at = (((y as <f64>) + half - (r_top as <f64>)) * sy_d) - (nearest ? 0.0 : half);
         if u_base >= -1048576.0 && u_base <= 1048576.0 && v_at >= -1048576.0 && v_at <= 1048576.0 &&
-           du_f >= -16384.0 && du_f <= 16384.0 {
+           sx_d >= -16384.0 && sx_d <= 16384.0 {
             let u0s = u_base * scale;
             let v0s = v_at * scale;
-            let dus = du_f * scale;
+            let dus = sx_d * scale;
             let uq0 = (u0s + (u0s >= 0.0 ? half : -half)) as <i64>;
             let vq0 = (v0s + (v0s >= 0.0 ? half : -half)) as <i64>;
             let duq = (dus + (dus >= 0.0 ? half : -half)) as <i64>;
@@ -220,9 +222,8 @@ pub struct RomanImage {
         }
     }
 
-    // Exact fractional-coverage box-area downsampling row (zero heap, shimmer-free).
-    // Integrates exact Q8 boundary weights on [fx0, fx1] x [fy0, fy1] for spans <= 16,
-    // and bounds extreme minification (> 16x) to <= 16 taps per axis.
+    // Exact fractional-coverage box-area downsampling row (zero heap, alias-free at any ratio).
+    // Integrates exact Q8 boundary weights on [fx0, fx1] x [fy0, fy1] across every covered source texel.
     fn sample_area_row(u32* out, i32 x, i32 y, i32 count, f32 r_left, f32 r_top, f32 w, f32 h, u32 opacity) {
         if !self.valid() || count <= 0 || !(w > 0 && h > 0) { return; }
         if opacity == 0u {
@@ -232,6 +233,7 @@ pub struct RomanImage {
         let sx = (self.width as <f32>) / w;
         let sy = (self.height as <f32>) / h;
         f32 tiny = 0.001;
+        f32 half = 0.5;
         f32 fy0 = ((y as <f32>) - r_top) * sy;
         f32 fy1 = (((y + 1) as <f32>) - r_top) * sy;
         if fy0 < 0 { fy0 = 0; }
@@ -243,34 +245,17 @@ pub struct RomanImage {
         if (iy1 as <f32>) < fy1 { iy1++; }
         if iy1 > self.height { iy1 = self.height; }
         if iy1 <= iy0 { iy1 = iy0 < self.height ? iy0 + 1 : self.height; if iy0 >= iy1 && iy0 > 0 { iy0 = iy1 - 1; } }
-        i32 y_span = iy1 - iy0;
-        i32 y_step = y_span > 16 ? (y_span + 15) / 16 : 1;
-        // Precompute vertical Q8 weights for this destination row (at most 16 entries).
-        u32[16] wy_arr;
-        i32[16] py_arr;
-        i32 ny = 0;
-        f32 half = 0.5;
-        for (i32 py = iy0; py < iy1 && ny < 16; py += y_step) {
-            u32 wy = 256u;
-            if y_step == 1 {
-                f32 lo = py as <f32>;
-                f32 hi = (py + 1) as <f32>;
-                f32 a = fy0 > lo ? fy0 : lo;
-                f32 b = fy1 < hi ? fy1 : hi;
-                f32 cov = b - a;
-                wy = cov <= 0 ? 0u : (cov >= 1 ? 256u : (cov * 256 + half) as <u32>);
-            }
-            if wy > 0u {
-                py_arr[ny] = py;
-                wy_arr[ny] = wy;
-                ny++;
-            }
+        f32 y_hi0 = (iy0 + 1) as <f32>;
+        f32 y_b0 = fy1 < y_hi0 ? fy1 : y_hi0;
+        f32 y_cov0 = y_b0 - (fy0 > (iy0 as <f32>) ? fy0 : (iy0 as <f32>));
+        u32 wy_first = y_cov0 <= 0 ? 0u : (y_cov0 >= 1 ? 256u : (y_cov0 * 256 + half) as <u32>);
+        u32 wy_last = 256u;
+        if iy1 - 1 > iy0 {
+            f32 y_lo1 = (iy1 - 1) as <f32>;
+            f32 y_cov1 = (fy1 < (iy1 as <f32>) ? fy1 : (iy1 as <f32>)) - (fy0 > y_lo1 ? fy0 : y_lo1);
+            wy_last = y_cov1 <= 0 ? 0u : (y_cov1 >= 1 ? 256u : (y_cov1 * 256 + half) as <u32>);
         }
-        if ny == 0 {
-            py_arr[0] = iy0;
-            wy_arr[0] = 256u;
-            ny = 1;
-        }
+        if iy0 + 1 == iy1 && wy_first == 0u { wy_first = 256u; }
         for (i32 i = 0; i < count; i++) {
             f32 fx0 = (((x + i) as <f32>) - r_left) * sx;
             f32 fx1 = (((x + i + 1) as <f32>) - r_left) * sx;
@@ -283,38 +268,59 @@ pub struct RomanImage {
             if (ix1 as <f32>) < fx1 { ix1++; }
             if ix1 > self.width { ix1 = self.width; }
             if ix1 <= ix0 { ix1 = ix0 < self.width ? ix0 + 1 : self.width; if ix0 >= ix1 && ix0 > 0 { ix0 = ix1 - 1; } }
-            i32 x_span = ix1 - ix0;
-            i32 x_step = x_span > 16 ? (x_span + 15) / 16 : 1;
+            f32 x_hi0 = (ix0 + 1) as <f32>;
+            f32 x_b0 = fx1 < x_hi0 ? fx1 : x_hi0;
+            f32 x_cov0 = x_b0 - (fx0 > (ix0 as <f32>) ? fx0 : (ix0 as <f32>));
+            u32 wx_first = x_cov0 <= 0 ? 0u : (x_cov0 >= 1 ? 256u : (x_cov0 * 256 + half) as <u32>);
+            u32 wx_last = 256u;
+            if ix1 - 1 > ix0 {
+                f32 x_lo1 = (ix1 - 1) as <f32>;
+                f32 x_cov1 = (fx1 < (ix1 as <f32>) ? fx1 : (ix1 as <f32>)) - (fx0 > x_lo1 ? fx0 : x_lo1);
+                wx_last = x_cov1 <= 0 ? 0u : (x_cov1 >= 1 ? 256u : (x_cov1 * 256 + half) as <u32>);
+            }
+            if ix0 + 1 == ix1 && wx_first == 0u { wx_first = 256u; }
             u64 sa = 0u; u64 sr = 0u; u64 sg = 0u; u64 sb = 0u; u64 wsum = 0u;
-            for (i32 yi = 0; yi < ny; yi++) {
-                let row_off = (py_arr[yi] as <usize>) * self.stride;
-                let wy = wy_arr[yi];
-                u32 ra = 0u; u32 rr = 0u; u32 rg = 0u; u32 rb = 0u; u32 rw = 0u;
-                for (i32 px = ix0; px < ix1; px += x_step) {
-                    u32 wx = 256u;
-                    if x_step == 1 {
-                        if px == ix0 || px + 1 == ix1 {
-                            f32 lo = px as <f32>;
-                            f32 hi = (px + 1) as <f32>;
-                            f32 a = fx0 > lo ? fx0 : lo;
-                            f32 b = fx1 < hi ? fx1 : hi;
-                            f32 cov = b - a;
-                            wx = cov <= 0 ? 0u : (cov >= 1 ? 256u : (cov * 256 + half) as <u32>);
-                        }
-                    }
-                    if wx == 0u { continue; }
-                    let p = self.pixels[row_off + (px as <usize>)];
-                    ra += (p >> 24) * wx;
-                    rr += ((p >> 16) & 255u) * wx;
-                    rg += ((p >> 8) & 255u) * wx;
-                    rb += (p & 255u) * wx;
-                    rw += wx;
+            for (i32 py = iy0; py < iy1; py++) {
+                u32 wy = py == iy0 ? wy_first : (py + 1 == iy1 ? wy_last : 256u);
+                if wy == 0u { continue; }
+                let row_off = (py as <usize>) * self.stride;
+                u64 ra = 0u; u64 rr = 0u; u64 rg = 0u; u64 rb = 0u; u64 rw = 0u;
+                if wx_first > 0u {
+                    let p = self.pixels[row_off + (ix0 as <usize>)];
+                    ra += ((p >> 24) * wx_first) as <u64>;
+                    rr += (((p >> 16) & 255u) * wx_first) as <u64>;
+                    rg += (((p >> 8) & 255u) * wx_first) as <u64>;
+                    rb += ((p & 255u) * wx_first) as <u64>;
+                    rw += wx_first as <u64>;
                 }
-                sa += (ra as <u64>) * (wy as <u64>);
-                sr += (rr as <u64>) * (wy as <u64>);
-                sg += (rg as <u64>) * (wy as <u64>);
-                sb += (rb as <u64>) * (wy as <u64>);
-                wsum += (rw as <u64>) * (wy as <u64>);
+                if ix0 + 2 < ix1 {
+                    u32 ma = 0u; u32 mr = 0u; u32 mg = 0u; u32 mb = 0u;
+                    for (i32 px = ix0 + 1; px < ix1 - 1; px++) {
+                        let p = self.pixels[row_off + (px as <usize>)];
+                        ma += p >> 24;
+                        mr += (p >> 16) & 255u;
+                        mg += (p >> 8) & 255u;
+                        mb += p & 255u;
+                    }
+                    ra += (ma as <u64>) << 8;
+                    rr += (mr as <u64>) << 8;
+                    rg += (mg as <u64>) << 8;
+                    rb += (mb as <u64>) << 8;
+                    rw += ((ix1 - 2 - ix0) as <u64>) << 8;
+                }
+                if ix1 - 1 > ix0 && wx_last > 0u {
+                    let p = self.pixels[row_off + ((ix1 - 1) as <usize>)];
+                    ra += ((p >> 24) * wx_last) as <u64>;
+                    rr += (((p >> 16) & 255u) * wx_last) as <u64>;
+                    rg += (((p >> 8) & 255u) * wx_last) as <u64>;
+                    rb += ((p & 255u) * wx_last) as <u64>;
+                    rw += wx_last as <u64>;
+                }
+                sa += ra * (wy as <u64>);
+                sr += rr * (wy as <u64>);
+                sg += rg * (wy as <u64>);
+                sb += rb * (wy as <u64>);
+                wsum += rw * (wy as <u64>);
             }
             if wsum == 0u { out[i] = 0u; continue; }
             let hsum = wsum >> 1;
@@ -435,17 +441,16 @@ pub struct RomanImage {
             }
             return;
         }
-        RomanPhase u;
-        for (i32 i = start; i < end; i++) {
-            u.set(((i as <f32>) + half - (x as <f32>))*sx, self.width, nearest);
-            u32 p = a[u.a];
-            if u.weight != 0u || v.weight != 0u {
-                p = roman_bilinear(p,a[u.b],b[u.a],b[u.b],u.weight,v.weight);
+        u32[256] buf;
+        for (i32 pos = start; pos < end; pos += 256) {
+            let n = end - pos < 256 ? end - pos : 256;
+            self.sample_scaled(&buf[0], pos, y, n, x, top, w, h, nearest, opacity);
+            for (i32 k = 0; k < n; k++) {
+                let i = pos + k;
+                let l = i * 16 > left ? i * 16 : left;
+                let r = i * 16 + 16 < right ? i * 16 + 16 : right;
+                roman_span(dst, i, i + 1, buf[k], (r - l) * coverage_y);
             }
-            if opacity < 255u { p = roman_scale(p,opacity); }
-            let l = i*16 > left ? i*16 : left;
-            let r = i*16+16 < right ? i*16+16 : right;
-            roman_span(dst,i,i+1,p,(r-l)*coverage_y);
         }
     }
 }

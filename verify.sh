@@ -82,7 +82,16 @@ fi
 CXC="$cxc" bash "$lib/scripts/dist.sh" "$lib/dist"
 "$host_cc" -std=c11 -O2 -Wall -Wextra -Werror -I"$lib/dist" \
     "$lib/examples/c_quickstart.c" "$lib/dist/roman_amalgamation.c" -lm -o "$out/c_quickstart"
-"$out/c_quickstart"
+"$out/c_quickstart" "$out/quickstart_dbg.ppm"
+"$host_cc" -std=c11 -O3 -DNDEBUG -Wall -Wextra -Werror -I"$lib/dist" \
+    "$lib/examples/c_quickstart.c" "$lib/dist/roman_amalgamation.c" -lm -o "$out/c_quickstart_rel"
+"$out/c_quickstart_rel" "$out/quickstart_rel.ppm"
+cmp "$out/quickstart_dbg.ppm" "$out/quickstart_rel.ppm"
+
+clang --target=armv7em-none-eabihf -mcpu=cortex-m4 -std=c11 -Oz -DNDEBUG -fstack-usage \
+    -ffreestanding -fno-math-errno -fno-stack-protector -I"$lib/dist" \
+    -c "$lib/dist/roman_amalgamation.c" -o "$out/roman_full_amalg.o"
+grep -E ':(roman_raster|raster_dispatch|raster_with_ramp|raster_fill_fast|raster_stroke_fast|raster_multi_op_fast|raster_nested_clip_fast)[[:space:]]' "$out/roman_full_amalg.su"
 
 clang --target=armv7em-none-eabihf -mcpu=cortex-m4 -std=c11 -Oz -Wall -Wextra -Werror \
     -ffreestanding -fno-math-errno -fno-stack-protector -I"$lib/dist" \

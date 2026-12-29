@@ -420,6 +420,144 @@ static void parallel_and_accel(void)
     br.dst_empty=true;
     roman_gradient_box((RomanTarget){r2,96,80,96},(RomanWindow){0,0,96,80},&gbox,gp,0,0,br);
     assert(!memcmp(r1,r2,sizeof r1));
+
+    /* Radial gradient band-slicing parity (2 and 4 bands, wide [0,1] and tight [0.08,0.13] stops). */
+    float stop_pairs[2][2]={{0.0f,1.0f},{0.08f,0.13f}};
+    for(int sp=0;sp<2;sp++){
+        memset(r1,0,sizeof r1); memset(r2,0,sizeof r2);
+        RomanPath *rp=roman_path_begin(pmem,0,2);
+        assert(rp && roman_use_stops(rp,2));
+        roman_stop(rp,0,stop_pairs[sp][0],0xff000000u);
+        roman_stop(rp,1,stop_pairs[sp][1],0xffffffffu);
+        RomanBrush rbr={.radial=true,.a=2.0f/96.0f,.d=2.0f/80.0f,.e=-1.0f,.f=-1.0f};
+        roman_gradient_box((RomanTarget){r1,96,80,96},(RomanWindow){0,0,96,80},&gbox,rp,0,0,rbr);
+        for(int w=0;w<4;w++){
+            RomanWindow band;
+            if(roman_slice_clip((RomanWindow){0,0,96,80},w,4,&band))
+                roman_gradient_box((RomanTarget){r2,96,80,96},band,&gbox,rp,0,0,rbr);
+        }
+        assert(!memcmp(r1,r2,sizeof r1));
+    }
+
+    /* Stroke expansion winding parity under polyline reversal (MITER, ROUND, BEVEL). */
+    static unsigned char smem1[8192], smem2[8192];
+    for(uint8_t join=0;join<3;join++){
+        uint32_t j0[32*32]={0}, j1[32*32]={0};
+        for(int rev=0;rev<2;rev++){
+            RomanPath *p=roman_path_begin(smem1,128,0);
+            RomanPath *e=roman_path_begin(smem2,128,0);
+            if(!rev){roman_move(p,6,16);roman_line(p,16,16);roman_line(p,16,26);}
+            else{roman_move(p,16,26);roman_line(p,16,16);roman_line(p,6,16);}
+            roman_move(p,10,14);roman_line(p,24,14);
+            assert(roman_finish(p)!=SIZE_MAX);
+            assert(roman_stroke_expand(e,p,6.0f,ROMAN_CAP_BUTT,join,4.0f,NULL)<=128);
+            roman_draw_path((RomanTarget){rev?j1:j0,32,32,32},(RomanWindow){0,0,32,32},e,0,0,
+                            (RomanBrush){.color=0xffffffffu},false,0.0f,false);
+        }
+        assert(!memcmp(j0,j1,sizeof j0));
+        assert(j0[14*32+16]==0xffffffffu);
+    }
+
+    /* Closed dashed rectangle preserves seam corner join on expansion. */
+    {
+        uint32_t c0[32*32]={0}, c1[32*32]={0};
+        static unsigned char dmem[8192];
+        RomanPath *p=roman_path_begin(smem1,32,0);
+        RomanPath *q=roman_path_begin(dmem,32,0);
+        RomanPath *e=roman_path_begin(smem2,128,0);
+        roman_move(p,8,8);roman_line(p,24,8);roman_line(p,24,24);roman_line(p,8,24);roman_close(p);
+        assert(roman_finish(p)!=SIZE_MAX);
+        assert(roman_stroke_expand(e,p,6.0f,ROMAN_CAP_BUTT,ROMAN_JOIN_MITER,4.0f,NULL)<=128);
+        roman_draw_path((RomanTarget){c0,32,32,32},(RomanWindow){0,0,32,32},e,0,0,
+                        (RomanBrush){.color=0xffffffffu},false,0.0f,false);
+        double pat[2]={100.0,10.0};
+        assert(roman_dash(q,p,pat,2,0.0,1.0)<=32);
+        e=roman_path_begin(smem2,128,0);
+        assert(roman_stroke_expand(e,q,6.0f,ROMAN_CAP_BUTT,ROMAN_JOIN_MITER,4.0f,NULL)<=128);
+        roman_draw_path((RomanTarget){c1,32,32,32},(RomanWindow){0,0,32,32},e,0,0,
+                        (RomanBrush){.color=0xffffffffu},false,0.0f,false);
+        assert(!memcmp(c0,c1,sizeof c0));
+    }
+
+    /* Nested boolean clip: >128 crossings (65 bars), 16-level nesting, and >31 fail-closed. */
+    {
+        static uint32_t bbuf[256*8];
+        static unsigned char bmem[16384];
+        memset(bbuf,0,sizeof bbuf);
+        RomanPath *p=roman_path_begin(bmem,300,0);
+        roman_clip_begin(p,false);
+        roman_operand(p,false,false);
+        for(int i=0;i<65;i++){
+            float x=(float)(3*i+1);
+            roman_move(p,x,0);roman_line(p,x+1,0);roman_line(p,x+1,8);roman_line(p,x,8);roman_close(p);
+        }
+        roman_clip_end(p);
+        assert(roman_finish(p)!=SIZE_MAX);
+        roman_draw_path((RomanTarget){bbuf,256,8,256},(RomanWindow){0,0,256,8},p,0,0,
+                        (RomanBrush){.color=0xffffffffu},false,0.0f,false);
+        int painted=0;
+        for(int i=0;i<256*8;i++)painted+=bbuf[i]!=0;
+        assert(painted==65*8);
+
+        memset(bbuf,0,sizeof bbuf);
+        p=roman_path_begin(bmem,128,0);
+        for(int i=0;i<16;i++)roman_clip_begin(p,i==15);
+        roman_operand(p,false,false);
+        roman_move(p,0,0);roman_line(p,20,0);roman_line(p,20,8);roman_line(p,0,8);roman_close(p);
+        roman_operand(p,false,false);
+        roman_move(p,12,0);roman_line(p,32,0);roman_line(p,32,8);roman_line(p,12,8);roman_close(p);
+        for(int i=0;i<16;i++)roman_clip_end(p);
+        assert(roman_finish(p)!=SIZE_MAX);
+        roman_draw_path((RomanTarget){bbuf,32,8,32},(RomanWindow){0,0,32,8},p,0,0,
+                        (RomanBrush){.color=0xffffffffu},false,0.0f,false);
+        painted=0;
+        for(int i=0;i<32*8;i++)painted+=bbuf[i]!=0;
+        assert(painted==64);
+
+        p=roman_path_begin(bmem,128,0);
+        for(int i=0;i<32;i++)roman_clip_begin(p,false);
+        assert(roman_finish(p)==SIZE_MAX);
+    }
+
+    /* Area downsampling 32x32 checkerboard -> 1x1 must average to exact gray for both parities. */
+    {
+        uint32_t chk[32*32], res=0;
+        for(int fl=0;fl<2;fl++){
+            for(int y=0;y<32;y++)for(int x=0;x<32;x++)
+                chk[y*32+x]=((x+y+fl)&1)?0xff000000u:0xffffffffu;
+            res=0;
+            roman_draw_image_area((RomanTarget){&res,1,1,1},(RomanWindow){0,0,1,1},
+                                  (RomanTarget){chk,32,32,32},(RomanWindow){0,0,1,1},255);
+            assert(res==0xff808080u);
+        }
+    }
+
+    /* Nearest-neighbor scaling phase must not flip on fractional clip. */
+    {
+        uint32_t s2[4]={0xffffffffu,0xff000000u,0xff000000u,0xffffffffu};
+        uint32_t full5[25]={0}, half5[25]={0};
+        roman_draw_image((RomanTarget){full5,5,5,5},(RomanWindow){0,0,5,5},
+                         (RomanTarget){s2,2,2,2},(RomanWindow){0,0,5,5},255,true);
+        roman_draw_image((RomanTarget){half5,5,5,5},(RomanWindow){0,0.5f,5,5},
+                         (RomanTarget){s2,2,2,2},(RomanWindow){0,0,5,5},255,true);
+        assert(full5[2]==0xff000000u);
+        assert(half5[2]==0x80000000u);
+    }
+
+    /* Unified roman_draw_line matches roman_draw_path bit-for-bit on fractional clips. */
+    {
+        RomanVertex v[8];
+        for(int i=0;i<8;i++){v[i].x=2.25f+59.5f*i/7.0f;v[i].y=2.25f+43.5f*(i&1);}
+        RomanWindow fclip={2.1875f,2.3125f,61.8125f,45.6875f};
+        memset(d1,0,sizeof d1); memset(d2,0,sizeof d2);
+        roman_draw_line(td1,fclip,v,8,0,0,2.5f,0xee2a83ffu);
+        RomanPath *lp=roman_path_begin(smem1,8,0);
+        roman_move(lp,v[0].x,v[0].y);
+        for(int i=1;i<8;i++)roman_line(lp,v[i].x,v[i].y);
+        assert(roman_finish(lp)<=8);
+        roman_draw_path(td2,fclip,lp,0,0,(RomanBrush){.color=0xee2a83ffu},false,2.5f,false);
+        assert(!memcmp(d1,d2,sizeof d1));
+    }
 }
 
 int main(void)
