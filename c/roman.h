@@ -140,6 +140,27 @@ void roman_halo(uint32_t *dst, int32_t w, int32_t h, uint32_t *src, int32_t sw, 
 void roman_matrix(uint32_t *pixels, size_t count, float *rgba4x5);
 void roman_gradient_box(RomanTarget dst, RomanWindow clip, const RomanShape *shape, RomanPath *path,
                         int ox, int oy, RomanBrush brush);
+/* Caller-owned precomputed gradient LUT workspace (513-entry color ramp + optional
+ * 1025-entry concentric radial d^2 LUT). Prepare once, then share read-only across
+ * tiles or multi-core strip workers without rebuilding LUTs per band. */
+typedef struct {
+    uint32_t ramp[513];
+    uint32_t d2_lut[1025];
+    float d2_r0_sq;
+    float d2_inv_dr2;
+    float r_max_sq;
+    bool has_ramp;
+    bool has_d2;
+    bool all_opaque;
+    bool radial_zero_out;
+} RomanGradientCache;
+bool roman_gradient_prepare(RomanGradientCache *cache, RomanPath *path, RomanBrush brush);
+void roman_gradient_box_cached(RomanTarget dst, RomanWindow clip, const RomanShape *shape,
+                               RomanPath *path, int ox, int oy, RomanBrush brush,
+                               const RomanGradientCache *cache);
+void roman_draw_path_cached(RomanTarget dst, RomanWindow clip, RomanPath *path, int ox, int oy,
+                            RomanBrush brush, bool even_odd, float stroke_width, bool flat,
+                            const RomanGradientCache *cache);
 void roman_draw_image_ex(RomanTarget dst, RomanWindow clip, RomanTarget source, RomanWindow area,
                          uint8_t opacity, bool nearest, const RomanAccelOps *ops);
 bool roman_filter_ex(uint8_t *pixels, uint8_t *scratch, size_t w, size_t h,

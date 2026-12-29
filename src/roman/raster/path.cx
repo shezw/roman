@@ -1480,8 +1480,8 @@ priv fn raster_with_ramp(u32[] pixels, usize stride, RomanPath path, RomanInk in
                     x_start, x_end, y_start, y_end, ox, oy, even_odd, multi_op, nested_clip, width, flat);
 }
 
-pub fn roman_raster(u32[] pixels, usize stride, RomanBounds clip, RomanPath path, RomanInk ink,
-                    i32 ox, i32 oy, bool even_odd, f32 width, bool flat) {
+pub fn roman_raster_ramp(u32[] pixels, usize stride, RomanBounds clip, RomanPath path, RomanInk ink,
+                         u32*? precomputed_ramp, i32 ox, i32 oy, bool even_odd, f32 width, bool flat) {
     if path.count == 0 || !path.ready() || !clip.visible() { return; }
     let left = clip.left + ox * 16;
     let right = clip.right + ox * 16;
@@ -1535,7 +1535,10 @@ pub fn roman_raster(u32[] pixels, usize stride, RomanBounds clip, RomanPath path
     if px0 > x_start { x_start = px0; }
     if px1 < x_end { x_end = px1; }
     if y_start >= y_end || x_start >= x_end { return; }
-    if !ink.texture.valid() && ink.stops.len >= 2 &&
+    if precomputed_ramp != null {
+        raster_dispatch(pixels, stride, path, ink, precomputed_ramp, left, right, top, bottom,
+                        x_start, x_end, y_start, y_end, ox, oy, even_odd, multi_op, nested_clip, width, flat);
+    } else if !ink.texture.valid() && ink.stops.len >= 2 &&
        (ink.radial || ink.conic || ink.spread != 0 || ink.stops.len > 2 ||
         ink.stops[0].offset != 0 || ink.stops[1].offset != 1) {
         raster_with_ramp(pixels, stride, path, ink, left, right, top, bottom,
@@ -1544,4 +1547,9 @@ pub fn roman_raster(u32[] pixels, usize stride, RomanBounds clip, RomanPath path
         raster_dispatch(pixels, stride, path, ink, null, left, right, top, bottom,
                         x_start, x_end, y_start, y_end, ox, oy, even_odd, multi_op, nested_clip, width, flat);
     }
+}
+
+pub fn roman_raster(u32[] pixels, usize stride, RomanBounds clip, RomanPath path, RomanInk ink,
+                    i32 ox, i32 oy, bool even_odd, f32 width, bool flat) {
+    roman_raster_ramp(pixels, stride, clip, path, ink, null, ox, oy, even_odd, width, flat);
 }

@@ -827,8 +827,9 @@ static Cx_RomanInk brush_ink(RomanBrush brush,RomanPath *p)
     return ink;
 }
 
-void roman_draw_path(RomanTarget dst, RomanWindow clip, RomanPath *p, int ox, int oy,
-                     RomanBrush brush, bool even_odd, float width, bool flat)
+void roman_draw_path_cached(RomanTarget dst, RomanWindow clip, RomanPath *p, int ox, int oy,
+                            RomanBrush brush, bool even_odd, float width, bool flat,
+                            const RomanGradientCache *cache)
 {
     if (!p || ox<0 || oy<0 || ox>1048576 || oy>1048576) return;
     Cx_Roman view=view_of(dst,clip);
@@ -839,7 +840,14 @@ void roman_draw_path(RomanTarget dst, RomanWindow clip, RomanPath *p, int ox, in
         Cx_RomanImage__attach(&ink.texture,(CxMutSlice_u32){t.pixels,(size_t)t.height*t.stride},
                                t.width,t.height,t.stride);
     }
-    roman_raster(view.pixels,view.stride,&view.bounds,&p->path,&ink,ox,oy,even_odd,width,flat);
+    uint32_t *ramp = (cache && cache->has_ramp && !t.pixels) ? (uint32_t *)cache->ramp : NULL;
+    roman_raster_ramp(view.pixels,view.stride,&view.bounds,&p->path,&ink,ramp,ox,oy,even_odd,width,flat);
+}
+
+void roman_draw_path(RomanTarget dst, RomanWindow clip, RomanPath *p, int ox, int oy,
+                     RomanBrush brush, bool even_odd, float width, bool flat)
+{
+    roman_draw_path_cached(dst, clip, p, ox, oy, brush, even_odd, width, flat, NULL);
 }
 
 bool roman_inverse3(const double m[9],double out[9])
@@ -855,12 +863,73 @@ bool roman_inverse3(const double m[9],double out[9])
     return true;
 }
 
-/* Clamp a gradient to an analytic box. Only boundary strips need a mask. */
-void roman_gradient_box(RomanTarget dst,RomanWindow clip,const RomanShape *box,RomanPath *path,
-                        int ox,int oy,RomanBrush brush)
+static bool roman_gradient_prepare_ex(RomanGradientCache *cache, RomanPath *path,
+                                      RomanBrush brush, bool build_d2)
+{
+    if (!cache || !path || !path->stops.len) return false;
+    Cx_RomanInk ink = brush_ink(brush, path);
+    bool all_opaque = !(brush.radial && !(brush.fx == 0 && brush.fy == 0 && brush.fr >= 0 && brush.fr < 1));
+    for (size_t i = 0; i < path->stops.len && all_opaque; i++) {
+        if ((path->stops.ptr[i].color >> 24) != 255u) { all_opaque = false; break; }
+    }
+    cache->all_opaque = all_opaque;
+    cache->has_ramp = false;
+    cache->has_d2 = false;
+    cache->radial_zero_out = false;
+    cache->d2_r0_sq = 0.0f;
+    cache->d2_inv_dr2 = 1.0f;
+    cache->r_max_sq = 1.0f;
+    if (brush.conic || brush.radial || brush.spread != 0 || path->stops.len > 2 ||
+        (path->stops.len == 2 && (path->stops.ptr[0].offset != 0 || path->stops.ptr[1].offset != 1))) {
+        cache->has_ramp = roman_gradient_ramp(&ink, cache->ramp);
+    }
+    bool radial_concentric = brush.radial && !brush.dither && brush.spread == 0 &&
+                             brush.fx == 0.0f && brush.fy == 0.0f && brush.fr >= 0.0f && brush.fr < 1.0f &&
+                             cache->has_ramp;
+    if (build_d2 && radial_concentric) {
+        float r_split = brush.fr >= 0.25f ? brush.fr : 0.25f;
+        float r0_sq = r_split * r_split;
+        float dr2 = 1.0f - r0_sq;
+        float inv_dr2 = 1.0f / dr2;
+        float inv_fr = 1.0f / (1.0f - brush.fr);
+        for (int i = 0; i <= 1024; i++) {
+            float d2 = r0_sq + dr2 * ((float)i * (1.0f / 1024.0f));
+            float rv = __builtin_sqrtf(d2);
+            float tv = (rv - brush.fr) * inv_fr;
+            int ri = tv <= 0.0f ? 0 : (tv >= 1.0f ? 512 : (int)(tv * 512.0f + 0.5f));
+            cache->d2_lut[i] = cache->ramp[ri];
+        }
+        cache->d2_r0_sq = r0_sq;
+        cache->d2_inv_dr2 = inv_dr2;
+        cache->has_d2 = true;
+    }
+    if (radial_concentric && brush.b == 0.0f && !all_opaque && cache->ramp[512] == 0u) {
+        int last_nz = 512;
+        while (last_nz > 0 && cache->ramp[last_nz] == 0u) last_nz--;
+        if (last_nz == 0 && cache->ramp[0] == 0u) {
+            cache->radial_zero_out = true;
+            cache->r_max_sq = 0.0f;
+        } else {
+            float r_max = brush.fr + (1.0f - brush.fr) * ((float)(last_nz + 1) * (1.0f / 512.0f));
+            cache->radial_zero_out = true;
+            cache->r_max_sq = r_max < 1.0f ? r_max * r_max : 1.0f;
+        }
+    }
+    return true;
+}
+
+bool roman_gradient_prepare(RomanGradientCache *cache, RomanPath *path, RomanBrush brush)
+{
+    return roman_gradient_prepare_ex(cache, path, brush, true);
+}
+
+/* Clamp a gradient to an analytic box using a prepared cache. Only boundary strips need a mask. */
+static void roman_gradient_box_impl(RomanTarget dst, RomanWindow clip, const RomanShape *box,
+                                    RomanPath *path, int ox, int oy, RomanBrush brush,
+                                    const RomanGradientCache *gc)
 {
     Cx_Roman view=view_of(dst,clip);
-    if(!box || !path || !path->stops.len || !Cx_RomanBounds__visible(&view.bounds))return;
+    if(!box || !path || !gc || !path->stops.len || !Cx_RomanBounds__visible(&view.bounds))return;
     RomanWindow r=box->bounds;
     Cx_RomanBounds bdev={0}, area={0};
     Cx_RomanBounds__set(&bdev,r.left,r.top,r.right-r.left,r.bottom-r.top);
@@ -874,17 +943,10 @@ void roman_gradient_box(RomanTarget dst,RomanWindow clip,const RomanShape *box,R
     }
     enum { STRIP=256 };
     uint32_t colors[STRIP],alpha[STRIP];
-    uint32_t ramp_buf[513];
-    uint32_t *ramp=NULL;
-    bool all_opaque=!(brush.radial && !(brush.fx==0 && brush.fy==0 && brush.fr>=0 && brush.fr<1));
-    for(size_t i=0;i<path->stops.len && all_opaque;i++){
-        if((path->stops.ptr[i].color>>24)!=255u){all_opaque=false;break;}
-    }
-    bool copy_dst=all_opaque || brush.dst_empty;
-    if(brush.conic || brush.radial || brush.spread!=0 || path->stops.len>2 ||
-       (path->stops.len==2 && (path->stops.ptr[0].offset!=0 || path->stops.ptr[1].offset!=1))){
-        if(roman_gradient_ramp(&ink,ramp_buf))ramp=ramp_buf;
-    }
+    bool want_d2 = (r.right - r.left) * (r.bottom - r.top) >= 2048.0f;
+    uint32_t *ramp = gc->has_ramp ? (uint32_t *)gc->ramp : NULL;
+    bool all_opaque = gc->all_opaque;
+    bool copy_dst = all_opaque || brush.dst_empty;
     int x0=area.left>>4, x1=(area.right+15)>>4;
     int y0=area.top>>4,  y1=(area.bottom+15)>>4;
     int ix0=(area.left+15)>>4, ix1=area.right>>4;
@@ -896,36 +958,12 @@ void roman_gradient_box(RomanTarget dst,RomanWindow clip,const RomanShape *box,R
          * radial gradients, and uses 1-sample fill for vertical linear gradients. */
         int top_l=(int)__builtin_ceilf(r.left+box->rx[0]), top_r=(int)__builtin_floorf(r.right-box->rx[1]);
         int bot_l=(int)__builtin_ceilf(r.left+box->rx[3]), bot_r=(int)__builtin_floorf(r.right-box->rx[2]);
-        bool use_d2_radial=brush.radial && !brush.dither && brush.spread==0 &&
-                           brush.fx==0.0f && brush.fy==0.0f && brush.fr>=0.0f && brush.fr<1.0f &&
-                           ramp!=NULL && (r.right-r.left)*(r.bottom-r.top)>=2048.0f;
-        uint32_t d2_lut[1025];
-        float d2_r0_sq=0.0f, d2_inv_dr2=1.0f;
-        if(use_d2_radial){
-            float r_split=brush.fr>=0.25f?brush.fr:0.25f;
-            d2_r0_sq=r_split*r_split;
-            float dr2=1.0f-d2_r0_sq;
-            d2_inv_dr2=1.0f/dr2;
-            float inv_fr=1.0f/(1.0f-brush.fr);
-            for(int i=0;i<=1024;i++){
-                float d2=d2_r0_sq+dr2*((float)i*(1.0f/1024.0f));
-                float rv=__builtin_sqrtf(d2);
-                float tv=(rv-brush.fr)*inv_fr;
-                int ri=tv<=0.0f?0:(tv>=1.0f?512:(int)(tv*512.0f+0.5f));
-                d2_lut[i]=ramp[ri];
-            }
-        }
-        bool radial_zero_out=brush.radial && !brush.dither && brush.spread==0 &&
-                             brush.fx==0.0f && brush.fy==0.0f && brush.fr>=0.0f && brush.fr<1.0f &&
-                             brush.b==0.0f && ramp && !all_opaque && ramp[512]==0u;
-        float r_max_sq=1.0f;
-        if(radial_zero_out){
-            int last_nz=512;
-            while(last_nz>0 && ramp[last_nz]==0u)last_nz--;
-            if(last_nz==0 && ramp[0]==0u)return;
-            float r_max=brush.fr+(1.0f-brush.fr)*((float)(last_nz+1)*(1.0f/512.0f));
-            if(r_max<1.0f)r_max_sq=r_max*r_max;
-        }
+        bool use_d2_radial = want_d2 && gc->has_d2;
+        const uint32_t *d2_lut = gc->d2_lut;
+        float d2_r0_sq = gc->d2_r0_sq, d2_inv_dr2 = gc->d2_inv_dr2;
+        bool radial_zero_out = gc->radial_zero_out;
+        float r_max_sq = gc->r_max_sq;
+        if (radial_zero_out && r_max_sq == 0.0f) return;
         for(int y=y0;y<y1;y++){
             int rx0=x0, rx1=x1;
             if(radial_zero_out){
@@ -1119,6 +1157,27 @@ void roman_gradient_box(RomanTarget dst,RomanWindow clip,const RomanShape *box,R
         }
         x+=n;
     }
+}
+
+void roman_gradient_box(RomanTarget dst, RomanWindow clip, const RomanShape *box, RomanPath *path,
+                        int ox, int oy, RomanBrush brush)
+{
+    if (!box || !path || !path->stops.len) return;
+    RomanWindow r = box->bounds;
+    RomanGradientCache local;
+    bool want_d2 = (r.right - r.left) * (r.bottom - r.top) >= 2048.0f;
+    if (!roman_gradient_prepare_ex(&local, path, brush, want_d2)) return;
+    roman_gradient_box_impl(dst, clip, box, path, ox, oy, brush, &local);
+}
+
+void roman_gradient_box_cached(RomanTarget dst, RomanWindow clip, const RomanShape *box, RomanPath *path,
+                               int ox, int oy, RomanBrush brush, const RomanGradientCache *cache)
+{
+    if (cache) {
+        roman_gradient_box_impl(dst, clip, box, path, ox, oy, brush, cache);
+        return;
+    }
+    roman_gradient_box(dst, clip, box, path, ox, oy, brush);
 }
 
 bool roman_filter_ex(uint8_t *pixels, uint8_t *scratch, size_t w, size_t h,

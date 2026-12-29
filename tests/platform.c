@@ -558,6 +558,40 @@ static void parallel_and_accel(void)
         roman_draw_path(td2,fclip,lp,0,0,(RomanBrush){.color=0xee2a83ffu},false,2.5f,false);
         assert(!memcmp(d1,d2,sizeof d1));
     }
+
+    /* Precomputed RomanGradientCache matches uncached full-frame & 4-band sliced box and path draws. */
+    {
+        RomanGradientCache cache;
+        for(int sp=0;sp<2;sp++){
+            memset(r1,0,sizeof r1); memset(r2,0,sizeof r2);
+            RomanPath *rp=roman_path_begin(pmem,16,3);
+            assert(rp && roman_use_stops(rp,3));
+            roman_move(rp,4,4);roman_line(rp,92,4);roman_line(rp,92,76);roman_line(rp,4,76);roman_close(rp);
+            assert(roman_finish(rp)!=SIZE_MAX);
+            roman_stop(rp,0,sp?0.08f:0.0f,0xc0ffcc88u);
+            roman_stop(rp,1,sp?0.13f:0.5f,0x8038bdf8u);
+            roman_stop(rp,2,1.0f,0x00000000u);
+            RomanBrush rbr={.radial=(sp==0),.conic=(sp==1),.a=2.0f/96.0f,.d=2.0f/80.0f,.e=-1.0f,.f=-1.0f,
+                            .fx=0.0f,.fy=sp?6.2831853f:0.0f};
+            assert(roman_gradient_prepare(&cache,rp,rbr));
+            roman_gradient_box((RomanTarget){r1,96,80,96},(RomanWindow){0,0,96,80},&gbox,rp,0,0,rbr);
+            for(int w=0;w<4;w++){
+                RomanWindow band;
+                if(roman_slice_clip((RomanWindow){0,0,96,80},w,4,&band))
+                    roman_gradient_box_cached((RomanTarget){r2,96,80,96},band,&gbox,rp,0,0,rbr,&cache);
+            }
+            assert(!memcmp(r1,r2,sizeof r1));
+
+            memset(r1,0,sizeof r1); memset(r2,0,sizeof r2);
+            roman_draw_path((RomanTarget){r1,96,80,96},(RomanWindow){0,0,96,80},rp,0,0,rbr,false,0.0f,false);
+            for(int w=0;w<4;w++){
+                RomanWindow band;
+                if(roman_slice_clip((RomanWindow){0,0,96,80},w,4,&band))
+                    roman_draw_path_cached((RomanTarget){r2,96,80,96},band,rp,0,0,rbr,false,0.0f,false,&cache);
+            }
+            assert(!memcmp(r1,r2,sizeof r1));
+        }
+    }
 }
 
 int main(void)

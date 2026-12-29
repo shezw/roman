@@ -91,7 +91,7 @@ cmp "$out/quickstart_dbg.ppm" "$out/quickstart_rel.ppm"
 clang --target=armv7em-none-eabihf -mcpu=cortex-m4 -std=c11 -Oz -DNDEBUG -fstack-usage \
     -ffreestanding -fno-math-errno -fno-stack-protector -I"$lib/dist" \
     -c "$lib/dist/roman_amalgamation.c" -o "$out/roman_full_amalg.o"
-grep -E ':(roman_raster|raster_dispatch|raster_with_ramp|raster_fill_fast|raster_stroke_fast|raster_multi_op_fast|raster_nested_clip_fast)[[:space:]]' "$out/roman_full_amalg.su"
+grep -E ':(roman_raster|roman_raster_ramp|raster_dispatch|raster_with_ramp|raster_fill_fast|raster_stroke_fast|raster_multi_op_fast|raster_nested_clip_fast)[[:space:]]' "$out/roman_full_amalg.su"
 
 clang --target=armv7em-none-eabihf -mcpu=cortex-m4 -std=c11 -Oz -Wall -Wextra -Werror \
     -ffreestanding -fno-math-errno -fno-stack-protector -I"$lib/dist" \
