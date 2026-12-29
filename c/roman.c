@@ -20,10 +20,12 @@
 #define roman_filter_clamp roman_scalar_filter_clamp
 #define roman_matrix roman_scalar_matrix
 #define roman_argb_to_rgb565 roman_scalar_argb_to_rgb565
+#define roman_rgb565_to_argb roman_scalar_rgb565_to_argb
 #define roman_argb_to_rgba8888 roman_scalar_argb_to_rgba8888
 #define roman_ink_row roman_scalar_ink_row
 #define roman_tint_row roman_scalar_tint_row
 #define roman_mask_row roman_scalar_mask_row
+#define roman_extract_alpha roman_scalar_extract_alpha
 #define roman_span roman_scalar_span
 #define roman_sample_strip_ramp roman_scalar_sample_strip_ramp
 #define roman_project_row roman_scalar_project_row
@@ -51,10 +53,12 @@
 #undef roman_filter_clamp
 #undef roman_matrix
 #undef roman_argb_to_rgb565
+#undef roman_rgb565_to_argb
 #undef roman_argb_to_rgba8888
 #undef roman_ink_row
 #undef roman_tint_row
 #undef roman_mask_row
+#undef roman_extract_alpha
 #undef roman_span
 #undef roman_sample_strip_ramp
 #undef roman_project_row
@@ -322,8 +326,10 @@ static void roman_blend_nearest_row(uint32_t *dst, const uint32_t *src, int32_t 
                     if ((p0 & p1 & p2 & p3) >= 0xff000000u) {
                         dst[i] = p0; dst[i + 1] = p1; dst[i + 2] = p2; dst[i + 3] = p3;
                     } else if (p0 | p1 | p2 | p3) {
-                        uint32_t tmp[4] = {p0, p1, p2, p3};
-                        roman_blend_row(dst + i, tmp, 4, 255u);
+                        if (p0) { uint32_t inv = 255u - (p0 >> 24); dst[i]     = inv ? p0 + roman_scale(dst[i],     inv) : p0; }
+                        if (p1) { uint32_t inv = 255u - (p1 >> 24); dst[i + 1] = inv ? p1 + roman_scale(dst[i + 1], inv) : p1; }
+                        if (p2) { uint32_t inv = 255u - (p2 >> 24); dst[i + 2] = inv ? p2 + roman_scale(dst[i + 2], inv) : p2; }
+                        if (p3) { uint32_t inv = 255u - (p3 >> 24); dst[i + 3] = inv ? p3 + roman_scale(dst[i + 3], inv) : p3; }
                     }
                 }
                 for (; i < end; i++) {
@@ -478,6 +484,34 @@ void roman_draw_image(RomanTarget dst, RomanWindow clip, RomanTarget src, RomanW
     roman_draw_image_ex(dst, clip, src, r, opacity, nearest, NULL);
 }
 
+static inline void roman_blend_clipped_strip(uint32_t *drow, const uint32_t *row_buf,
+                                             int32_t x, int32_t n, int32_t cy,
+                                             int32_t bleft, int32_t bright)
+{
+    if (cy == 16) {
+        int32_t s = 0, e = n;
+        if (x * 16 < bleft) {
+            int32_t r = x * 16 + 16 < bright ? x * 16 + 16 : bright;
+            roman_span(drow, x, x + 1, row_buf[0], (r - bleft) * 16);
+            s = 1;
+        }
+        if (e > s && (x + e) * 16 > bright) {
+            int32_t px = x + e - 1;
+            int32_t l = px * 16 > bleft ? px * 16 : bleft;
+            roman_span(drow, px, px + 1, row_buf[e - 1], (bright - l) * 16);
+            e--;
+        }
+        if (e > s) roman_blend_row(drow + x + s, row_buf + s, e - s, 255);
+        return;
+    }
+    for (int32_t i = 0; i < n; i++) {
+        int32_t px = x + i;
+        int32_t l = px * 16 > bleft ? px * 16 : bleft;
+        int32_t r = px * 16 + 16 < bright ? px * 16 + 16 : bright;
+        roman_span(drow, px, px + 1, row_buf[i], (r - l) * cy);
+    }
+}
+
 void roman_draw_image_area(RomanTarget dst, RomanWindow clip, RomanTarget source, RomanWindow area,
                            uint8_t opacity)
 {
@@ -504,16 +538,7 @@ void roman_draw_image_area(RomanTarget dst, RomanWindow clip, RomanTarget source
         for (int32_t x=x0; x<x1; x+=STRIP) {
             int32_t n=x1-x<STRIP?x1-x:STRIP;
             Cx_RomanImage__sample_area_row(&img,row_buf,x,y,n,area.left,area.top,w,h,opacity);
-            if (cy==16 && (box.left&15)==0 && (box.right&15)==0) {
-                roman_blend_row(drow+x,row_buf,n,255);
-            } else {
-                for (int32_t i=0; i<n; i++) {
-                    int32_t px=x+i;
-                    int32_t l=px*16>box.left?px*16:box.left;
-                    int32_t r=px*16+16<box.right?px*16+16:box.right;
-                    roman_span(drow,px,px+1,row_buf[i],(r-l)*cy);
-                }
-            }
+            roman_blend_clipped_strip(drow,row_buf,x,n,cy,box.left,box.right);
         }
     }
 }
@@ -544,20 +569,30 @@ void roman_draw_image_cubic(RomanTarget dst, RomanWindow clip, RomanTarget sourc
         for (int32_t x=x0; x<x1; x+=STRIP) {
             int32_t n=x1-x<STRIP?x1-x:STRIP;
             Cx_RomanImage__sample_cubic_row(&img,row_buf,x,y,n,area.left,area.top,w,h,opacity);
-            if (cy==16 && (box.left&15)==0 && (box.right&15)==0) {
-                roman_blend_row(drow+x,row_buf,n,255);
-            } else {
-                for (int32_t i=0; i<n; i++) {
-                    int32_t px=x+i;
-                    int32_t l=px*16>box.left?px*16:box.left;
-                    int32_t r=px*16+16<box.right?px*16+16:box.right;
-                    roman_span(drow,px,px+1,row_buf[i],(r-l)*cy);
-                }
-            }
+            roman_blend_clipped_strip(drow,row_buf,x,n,cy,box.left,box.right);
         }
     }
 }
 #endif /* !ROMAN_LITE */
+
+static inline void roman_fill_u32_scalar(uint32_t *ptr, size_t count, uint32_t val)
+{
+    if ((val & 0xffu) * 0x01010101u == val) {
+        __builtin_memset(ptr, (int)(val & 0xffu), count * 4);
+        return;
+    }
+    size_t i = 0;
+    if (count >= 4 && ((uintptr_t)ptr & 7u) == 4u) ptr[i++] = val;
+    uint64_t p64 = ((uint64_t)val << 32) | (uint64_t)val;
+    for (; i + 8 <= count; i += 8) {
+        __builtin_memcpy(ptr + i,     &p64, 8);
+        __builtin_memcpy(ptr + i + 2, &p64, 8);
+        __builtin_memcpy(ptr + i + 4, &p64, 8);
+        __builtin_memcpy(ptr + i + 6, &p64, 8);
+    }
+    for (; i + 2 <= count; i += 2) __builtin_memcpy(ptr + i, &p64, 8);
+    if (i < count) ptr[i] = val;
+}
 
 void roman_clear_rect_ex(RomanTarget d, int x, int y, int w, int h, uint32_t argb,
                          const RomanAccelOps *ops)
@@ -566,22 +601,36 @@ void roman_clear_rect_ex(RomanTarget d, int x, int y, int w, int h, uint32_t arg
         x > d.width-w || y > d.height-h) return;
     uint32_t p = roman_premultiply(argb);
     if (ops && ops->clear_rect && ops->clear_rect(ops->user, d, x, y, w, h, p)) return;
-    if (!p && x == 0 && w == d.stride) {
-        __builtin_memset(d.pixels + (size_t)y * d.stride, 0, (size_t)h * d.stride * 4);
+    bool uniform_byte = (p & 0xffu) * 0x01010101u == p;
+    if (x == 0 && w == d.stride) {
+        uint32_t *base = d.pixels + (size_t)y * d.stride;
+        size_t total = (size_t)h * (size_t)d.stride;
+        if (uniform_byte) {
+            __builtin_memset(base, (int)(p & 0xffu), total * 4);
+            return;
+        }
+#ifdef ROMAN_SIMD
+        simd_clear_u32(base, total, p);
+#else
+        roman_fill_u32_scalar(base, total, p);
+#endif
+        return;
+    }
+    if (uniform_byte) {
+        int b = (int)(p & 0xffu);
+        size_t bytes = (size_t)w * 4;
+        for (int j = y; j < y+h; j++) {
+            __builtin_memset(d.pixels + (size_t)j * d.stride + x, b, bytes);
+        }
         return;
     }
 #ifdef ROMAN_SIMD
-    if (x == 0 && w == d.stride) {
-        simd_clear_u32(d.pixels + (size_t)y * d.stride, (size_t)h * d.stride, p);
-        return;
-    }
     for (int j = y; j < y+h; j++) {
         simd_clear_u32(d.pixels + (size_t)j * d.stride + x, (size_t)w, p);
     }
 #else
     for (int j = y; j < y+h; j++) {
-        uint32_t *row = d.pixels + (size_t)j * d.stride + x;
-        for (int i = 0; i < w; i++) row[i] = p;
+        roman_fill_u32_scalar(d.pixels + (size_t)j * d.stride + x, (size_t)w, p);
     }
 #endif
 }
@@ -809,6 +858,7 @@ void roman_gradient_box(RomanTarget dst,RomanWindow clip,const RomanShape *box,R
     for(size_t i=0;i<path->stops.len && all_opaque;i++){
         if((path->stops.ptr[i].color>>24)!=255u){all_opaque=false;break;}
     }
+    bool copy_dst=all_opaque || brush.dst_empty;
     if(brush.conic || brush.radial || brush.spread!=0 || path->stops.len>2 ||
        (path->stops.len==2 && (path->stops.ptr[0].offset!=0 || path->stops.ptr[1].offset!=1))){
         if(roman_gradient_ramp(&ink,ramp_buf))ramp=ramp_buf;
@@ -934,7 +984,6 @@ void roman_gradient_box(RomanTarget dst,RomanWindow clip,const RomanShape *box,R
                     }
                 }
                 uint32_t *dst_row=row_base+x;
-                bool copy_dst=all_opaque || brush.dst_empty;
                 if(unmasked && seg_d2_ok){
                     int full_n=seg_end-x;
                     float fx_rad=(float)(x+ox)+0.5f;
@@ -979,7 +1028,11 @@ void roman_gradient_box(RomanTarget dst,RomanWindow clip,const RomanShape *box,R
                     continue;
                 }
                 if(vert_linear){
-                    for(int i=0;i<n;i++)colors[i]=vcol;
+#ifdef ROMAN_SIMD
+                    simd_clear_u32(colors,(size_t)n,vcol);
+#else
+                    roman_fill_u32_scalar(colors,(size_t)n,vcol);
+#endif
                 }else if(seg_d2_ok){
                     float fx_rad=(float)(x+ox)+0.5f;
                     float u0=brush.a*fx_rad+brush.c*fy_rad+brush.e;
@@ -1003,7 +1056,7 @@ void roman_gradient_box(RomanTarget dst,RomanWindow clip,const RomanShape *box,R
                     RomanShape local=*box;
                     local.bounds=(RomanWindow){r.left-x,r.top-y,r.right-x,r.bottom-y};
                     RomanWindow c={clip.left-x,clip.top-y,clip.right-x,clip.bottom-y};
-                    for(int i=0;i<n;i++)alpha[i]=0;
+                    __builtin_memset(alpha,0,(size_t)n*4);
                     roman_fill_box((RomanTarget){alpha,n,1,n},c,&local,NULL,0xffffffffu);
                     mask=alpha;
                 }
@@ -1027,7 +1080,7 @@ void roman_gradient_box(RomanTarget dst,RomanWindow clip,const RomanShape *box,R
         for(int y=y0;y<y1;y++){
             bool masked=!col_full || y<top || y+1>bottom || y*16<area.top || (y+1)*16>area.bottom;
             uint32_t *dst_row=dst.pixels+(size_t)y*dst.stride+x;
-            if(all_opaque && !masked){
+            if(copy_dst && !masked){
                 __builtin_memcpy(dst_row,colors,(size_t)n*4);
                 continue;
             }
@@ -1036,7 +1089,7 @@ void roman_gradient_box(RomanTarget dst,RomanWindow clip,const RomanShape *box,R
                 RomanShape local=*box;
                 local.bounds=(RomanWindow){r.left-x,r.top-y,r.right-x,r.bottom-y};
                 RomanWindow c={clip.left-x,clip.top-y,clip.right-x,clip.bottom-y};
-                for(int i=0;i<n;i++)alpha[i]=0;
+                __builtin_memset(alpha,0,(size_t)n*4);
                 roman_fill_box((RomanTarget){alpha,n,1,n},c,&local,NULL,0xffffffffu);
                 mask=alpha;
             }

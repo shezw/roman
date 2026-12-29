@@ -141,18 +141,63 @@ priv fn roman_filter_axis_clamp(u8* dst, u8* src, usize rows, usize length, usiz
                 s2 += src[p + 2] as <u32>;
                 s3 += src[p + 3] as <u32>;
             }
-            for (usize i = 0; i < length; i++) {
-                let o = base + i * step;
-                dst[o]     = (((s0 as <u64>) * inv) >> 32) as <u8>;
-                dst[o + 1] = (((s1 as <u64>) * inv) >> 32) as <u8>;
-                dst[o + 2] = (((s2 as <u64>) * inv) >> 32) as <u8>;
-                dst[o + 3] = (((s3 as <u64>) * inv) >> 32) as <u8>;
-                let add_p = (i + radius + 1 <= last) ? base + (i + radius + 1) * step : pn;
-                let sub_p = (i >= radius) ? base + (i - radius) * step : p0;
-                s0 = s0 + (src[add_p] as <u32>) - (src[sub_p] as <u32>);
-                s1 = s1 + (src[add_p + 1] as <u32>) - (src[sub_p + 1] as <u32>);
-                s2 = s2 + (src[add_p + 2] as <u32>) - (src[sub_p + 2] as <u32>);
-                s3 = s3 + (src[add_p + 3] as <u32>) - (src[sub_p + 3] as <u32>);
+            if length > 2 * radius + 1 {
+                let mid_e = last - radius;
+                let a0 = src[p0] as <u32>; let a1 = src[p0 + 1] as <u32>;
+                let a2 = src[p0 + 2] as <u32>; let a3 = src[p0 + 3] as <u32>;
+                let b0 = src[pn] as <u32>; let b1 = src[pn + 1] as <u32>;
+                let b2 = src[pn + 2] as <u32>; let b3 = src[pn + 3] as <u32>;
+                for (usize i = 0; i < radius; i++) {
+                    let o = base + i * step;
+                    dst[o]     = (((s0 as <u64>) * inv) >> 32) as <u8>;
+                    dst[o + 1] = (((s1 as <u64>) * inv) >> 32) as <u8>;
+                    dst[o + 2] = (((s2 as <u64>) * inv) >> 32) as <u8>;
+                    dst[o + 3] = (((s3 as <u64>) * inv) >> 32) as <u8>;
+                    let add_p = base + (i + radius + 1) * step;
+                    s0 = s0 + (src[add_p] as <u32>) - a0;
+                    s1 = s1 + (src[add_p + 1] as <u32>) - a1;
+                    s2 = s2 + (src[add_p + 2] as <u32>) - a2;
+                    s3 = s3 + (src[add_p + 3] as <u32>) - a3;
+                }
+                for (usize i = radius; i < mid_e; i++) {
+                    let o = base + i * step;
+                    dst[o]     = (((s0 as <u64>) * inv) >> 32) as <u8>;
+                    dst[o + 1] = (((s1 as <u64>) * inv) >> 32) as <u8>;
+                    dst[o + 2] = (((s2 as <u64>) * inv) >> 32) as <u8>;
+                    dst[o + 3] = (((s3 as <u64>) * inv) >> 32) as <u8>;
+                    let add_p = base + (i + radius + 1) * step;
+                    let sub_p = base + (i - radius) * step;
+                    s0 = s0 + (src[add_p] as <u32>) - (src[sub_p] as <u32>);
+                    s1 = s1 + (src[add_p + 1] as <u32>) - (src[sub_p + 1] as <u32>);
+                    s2 = s2 + (src[add_p + 2] as <u32>) - (src[sub_p + 2] as <u32>);
+                    s3 = s3 + (src[add_p + 3] as <u32>) - (src[sub_p + 3] as <u32>);
+                }
+                for (usize i = mid_e; i < length; i++) {
+                    let o = base + i * step;
+                    dst[o]     = (((s0 as <u64>) * inv) >> 32) as <u8>;
+                    dst[o + 1] = (((s1 as <u64>) * inv) >> 32) as <u8>;
+                    dst[o + 2] = (((s2 as <u64>) * inv) >> 32) as <u8>;
+                    dst[o + 3] = (((s3 as <u64>) * inv) >> 32) as <u8>;
+                    let sub_p = base + (i - radius) * step;
+                    s0 = s0 + b0 - (src[sub_p] as <u32>);
+                    s1 = s1 + b1 - (src[sub_p + 1] as <u32>);
+                    s2 = s2 + b2 - (src[sub_p + 2] as <u32>);
+                    s3 = s3 + b3 - (src[sub_p + 3] as <u32>);
+                }
+            } else {
+                for (usize i = 0; i < length; i++) {
+                    let o = base + i * step;
+                    dst[o]     = (((s0 as <u64>) * inv) >> 32) as <u8>;
+                    dst[o + 1] = (((s1 as <u64>) * inv) >> 32) as <u8>;
+                    dst[o + 2] = (((s2 as <u64>) * inv) >> 32) as <u8>;
+                    dst[o + 3] = (((s3 as <u64>) * inv) >> 32) as <u8>;
+                    let add_p = (i + radius + 1 <= last) ? base + (i + radius + 1) * step : pn;
+                    let sub_p = (i >= radius) ? base + (i - radius) * step : p0;
+                    s0 = s0 + (src[add_p] as <u32>) - (src[sub_p] as <u32>);
+                    s1 = s1 + (src[add_p + 1] as <u32>) - (src[sub_p + 1] as <u32>);
+                    s2 = s2 + (src[add_p + 2] as <u32>) - (src[sub_p + 2] as <u32>);
+                    s3 = s3 + (src[add_p + 3] as <u32>) - (src[sub_p + 3] as <u32>);
+                }
             }
         }
         return;
@@ -190,13 +235,27 @@ pub fn roman_filter_clamp(u8* pixels, u8* scratch, usize w, usize h, usize chann
 // Copy a halo from a stable backdrop snapshot with clamp-to-edge sampling.
 // A tile must never read a neighbor that has already been filtered.
 pub fn roman_halo(u32* dst, i32 w, i32 h, u32* src, i32 sw, i32 sh, i32 x, i32 y) {
-    if sw <= 0 || sh <= 0 { return; }
+    if sw <= 0 || sh <= 0 || w <= 0 || h <= 0 { return; }
+    i32 left_n = x < 0 ? (-x < w ? -x : w) : 0;
+    i32 mid_end = sw - x;
+    if mid_end < left_n { mid_end = left_n; }
+    if mid_end > w { mid_end = w; }
     for (i32 j = 0; j < h; j++) {
-        let v = y+j < 0 ? 0 : (y+j >= sh ? sh-1 : y+j);
-        let line = (v as <usize>)*(sw as <usize>);
-        for (i32 i = 0; i < w; i++) {
-            let u = x+i < 0 ? 0 : (x+i >= sw ? sw-1 : x+i);
-            dst[(j as <usize>)*(w as <usize>)+(i as <usize>)] = src[line+(u as <usize>)];
+        let v = y + j < 0 ? 0 : (y + j >= sh ? sh - 1 : y + j);
+        u32* srow = &src[(v as <usize>) * (sw as <usize>)];
+        u32* drow = &dst[(j as <usize>) * (w as <usize>)];
+        if left_n > 0 {
+            let p0 = srow[0];
+            for (i32 i = 0; i < left_n; i++) { drow[i] = p0; }
+        }
+        if mid_end > left_n {
+            let sx = x + left_n;
+            let n = mid_end - left_n;
+            for (i32 i = 0; i < n; i++) { drow[left_n + i] = srow[sx + i]; }
+        }
+        if mid_end < w {
+            let pn = srow[sw - 1];
+            for (i32 i = mid_end; i < w; i++) { drow[i] = pn; }
         }
     }
 }

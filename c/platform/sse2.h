@@ -75,8 +75,14 @@ static int blend_over8(uint32_t *dst, const uint32_t *src, const uint32_t *mask,
     __m128i zero = _mm_setzero_si128();
     int x = 0;
     if (!mask && opacity == 255) {
+        __m128i all_ff = _mm_set1_epi8((char)-1);
         for (; x <= n - 4; x += 4) {
             __m128i sv = _mm_loadu_si128((const __m128i *)(src + x));
+            if ((_mm_movemask_epi8(_mm_cmpeq_epi8(sv, all_ff)) & 0x8888) == 0x8888) {
+                _mm_storeu_si128((__m128i *)(dst + x), sv);
+                continue;
+            }
+            if (_mm_movemask_epi8(_mm_cmpeq_epi8(sv, zero)) == 0xffff) continue;
             __m128i dv = _mm_loadu_si128((const __m128i *)(dst + x));
             __m128i slo = _mm_unpacklo_epi8(sv, zero);
             __m128i shi = _mm_unpackhi_epi8(sv, zero);
@@ -314,6 +320,11 @@ void roman_ink_row(uint32_t *dst, uint8_t *alpha, uint8_t *mask, int32_t count, 
         for (; i <= count - 4; i += 4) {
             uint32_t m32;
             __builtin_memcpy(&m32, mask + i, 4);
+            if (!m32) continue;
+            if (m32 == 0xffffffffu && ia == 255u) {
+                _mm_storeu_si128((__m128i *)(dst + i), ink4);
+                continue;
+            }
             __m128i mv = _mm_unpacklo_epi8(_mm_cvtsi32_si128((int)m32), zero);
             /* Broadcast each mask byte into 4 lanes of a 16-bit pixel */
             __m128i mlo = _mm_unpacklo_epi16(mv, mv);
@@ -334,6 +345,7 @@ void roman_ink_row(uint32_t *dst, uint8_t *alpha, uint8_t *mask, int32_t count, 
         __m128i sa = _mm_set1_epi16((short)ia);
         for (; i <= count - 16; i += 16) {
             __m128i mv = _mm_loadu_si128((const __m128i *)(mask + i));
+            if (_mm_movemask_epi8(_mm_cmpeq_epi8(mv, zero)) == 0xffff) continue;
             __m128i dv = _mm_loadu_si128((const __m128i *)(alpha + i));
             __m128i alo = _mm_unpacklo_epi8(mv, zero);
             __m128i ahi = _mm_unpackhi_epi8(mv, zero);
@@ -354,10 +366,16 @@ void roman_ink_row(uint32_t *dst, uint8_t *alpha, uint8_t *mask, int32_t count, 
 void roman_mask_row(uint32_t *row, uint32_t *mask, int32_t count)
 {
     __m128i zero = _mm_setzero_si128();
+    __m128i all_ff = _mm_set1_epi8((char)-1);
     int32_t i = 0;
     for (; i <= count - 4; i += 4) {
-        __m128i pv = _mm_loadu_si128((const __m128i *)(row + i));
         __m128i mv = _mm_loadu_si128((const __m128i *)(mask + i));
+        if ((_mm_movemask_epi8(_mm_cmpeq_epi8(mv, all_ff)) & 0x8888) == 0x8888) continue;
+        if ((_mm_movemask_epi8(_mm_cmpeq_epi8(mv, zero)) & 0x8888) == 0x8888) {
+            _mm_storeu_si128((__m128i *)(row + i), zero);
+            continue;
+        }
+        __m128i pv = _mm_loadu_si128((const __m128i *)(row + i));
         __m128i plo = _mm_unpacklo_epi8(pv, zero);
         __m128i phi = _mm_unpackhi_epi8(pv, zero);
         __m128i mlo = sse_splat_alpha16(_mm_unpacklo_epi8(mv, zero));
@@ -366,6 +384,30 @@ void roman_mask_row(uint32_t *row, uint32_t *mask, int32_t count)
                          _mm_packus_epi16(sse_scale16(plo, mlo), sse_scale16(phi, mhi)));
     }
     if (i < count) roman_scalar_mask_row(row + i, mask + i, count - i);
+}
+
+void roman_extract_alpha(uint32_t *src, uint8_t *dst, size_t count)
+{
+    size_t i = 0;
+#ifdef __SSSE3__
+    __m128i sh0 = _mm_setr_epi8(3, 7, 11, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
+    for (; i + 16 <= count; i += 16) {
+        __m128i a0 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(src + i)), sh0);
+        __m128i a1 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(src + i + 4)), sh0);
+        __m128i a2 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(src + i + 8)), sh0);
+        __m128i a3 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(src + i + 12)), sh0);
+        __m128i lo = _mm_unpacklo_epi32(a0, a1);
+        __m128i hi = _mm_unpacklo_epi32(a2, a3);
+        _mm_storeu_si128((__m128i *)(dst + i), _mm_unpacklo_epi64(lo, hi));
+    }
+#endif
+    for (; i + 8 <= count; i += 8) {
+        __m128i a0 = _mm_srli_epi32(_mm_loadu_si128((const __m128i *)(src + i)), 24);
+        __m128i a1 = _mm_srli_epi32(_mm_loadu_si128((const __m128i *)(src + i + 4)), 24);
+        __m128i p16 = _mm_packs_epi32(a0, a1);
+        _mm_storel_epi64((__m128i *)(dst + i), _mm_packus_epi16(p16, p16));
+    }
+    for (; i < count; i++) dst[i] = (uint8_t)(src[i] >> 24);
 }
 
 void roman_span(uint32_t *row, int32_t begin, int32_t end, uint32_t src, int32_t samples)
@@ -497,6 +539,170 @@ static void gaussian_axis(uint8_t *d, const uint8_t *s, size_t lines, size_t n,
     }
 }
 
+static inline void sse_load4_rgba(const uint8_t *p, __m128i *a, __m128i *b,
+                                  __m128i *c, __m128i *d)
+{
+    __m128i z = _mm_setzero_si128();
+    __m128i raw = _mm_loadu_si128((const __m128i *)p);
+    __m128i lo = _mm_unpacklo_epi8(raw, z), hi = _mm_unpackhi_epi8(raw, z);
+    *a = _mm_unpacklo_epi16(lo, z);
+    *b = _mm_unpackhi_epi16(lo, z);
+    *c = _mm_unpacklo_epi16(hi, z);
+    *d = _mm_unpackhi_epi16(hi, z);
+}
+
+static inline void sse_store4_rgba_div(uint8_t *dst, __m128i s0, __m128i s1,
+                                       __m128i s2, __m128i s3, __m128i inv)
+{
+    __m128i q0 = _mm_packs_epi32(sse_mulhi_epu32(s0, inv), sse_mulhi_epu32(s1, inv));
+    __m128i q1 = _mm_packs_epi32(sse_mulhi_epu32(s2, inv), sse_mulhi_epu32(s3, inv));
+    _mm_storeu_si128((__m128i *)dst, _mm_packus_epi16(q0, q1));
+}
+
+static void box_vert4(uint8_t *d, const uint8_t *s, size_t w, size_t h, size_t r)
+{
+    uint32_t inv_s = (uint32_t)((UINT64_C(0x100000000) + 2 * r) / (2 * r + 1));
+    __m128i inv = _mm_set1_epi32((int)inv_s);
+    size_t stride = w * 4;
+    size_t x = 0;
+    for (; x + 4 <= w; x += 4) {
+        const uint8_t *sc = s + x * 4;
+        uint8_t *dc = d + x * 4;
+        __m128i s0 = _mm_set1_epi32((int)r), s1 = s0, s2 = s0, s3 = s0;
+        for (size_t i = 0; i < r && i < h; i++) {
+            __m128i a, b, c, e;
+            sse_load4_rgba(sc + i * stride, &a, &b, &c, &e);
+            s0 = _mm_add_epi32(s0, a); s1 = _mm_add_epi32(s1, b);
+            s2 = _mm_add_epi32(s2, c); s3 = _mm_add_epi32(s3, e);
+        }
+        if (h > 2 * r) {
+            size_t mid_e = h - r;
+            for (size_t i = 0; i < r; i++) {
+                __m128i a, b, c, e;
+                sse_load4_rgba(sc + (i + r) * stride, &a, &b, &c, &e);
+                s0 = _mm_add_epi32(s0, a); s1 = _mm_add_epi32(s1, b);
+                s2 = _mm_add_epi32(s2, c); s3 = _mm_add_epi32(s3, e);
+                sse_store4_rgba_div(dc + i * stride, s0, s1, s2, s3, inv);
+            }
+            for (size_t i = r; i < mid_e; i++) {
+                __m128i a, b, c, e, u, v, p, q;
+                sse_load4_rgba(sc + (i + r) * stride, &a, &b, &c, &e);
+                s0 = _mm_add_epi32(s0, a); s1 = _mm_add_epi32(s1, b);
+                s2 = _mm_add_epi32(s2, c); s3 = _mm_add_epi32(s3, e);
+                sse_store4_rgba_div(dc + i * stride, s0, s1, s2, s3, inv);
+                sse_load4_rgba(sc + (i - r) * stride, &u, &v, &p, &q);
+                s0 = _mm_sub_epi32(s0, u); s1 = _mm_sub_epi32(s1, v);
+                s2 = _mm_sub_epi32(s2, p); s3 = _mm_sub_epi32(s3, q);
+            }
+            for (size_t i = mid_e; i < h; i++) {
+                sse_store4_rgba_div(dc + i * stride, s0, s1, s2, s3, inv);
+                __m128i u, v, p, q;
+                sse_load4_rgba(sc + (i - r) * stride, &u, &v, &p, &q);
+                s0 = _mm_sub_epi32(s0, u); s1 = _mm_sub_epi32(s1, v);
+                s2 = _mm_sub_epi32(s2, p); s3 = _mm_sub_epi32(s3, q);
+            }
+        } else {
+            for (size_t i = 0; i < h; i++) {
+                if (r < h - i) {
+                    __m128i a, b, c, e;
+                    sse_load4_rgba(sc + (i + r) * stride, &a, &b, &c, &e);
+                    s0 = _mm_add_epi32(s0, a); s1 = _mm_add_epi32(s1, b);
+                    s2 = _mm_add_epi32(s2, c); s3 = _mm_add_epi32(s3, e);
+                }
+                sse_store4_rgba_div(dc + i * stride, s0, s1, s2, s3, inv);
+                if (i >= r) {
+                    __m128i u, v, p, q;
+                    sse_load4_rgba(sc + (i - r) * stride, &u, &v, &p, &q);
+                    s0 = _mm_sub_epi32(s0, u); s1 = _mm_sub_epi32(s1, v);
+                    s2 = _mm_sub_epi32(s2, p); s3 = _mm_sub_epi32(s3, q);
+                }
+            }
+        }
+    }
+    if (x < w) box_axis(d + x * 4, s + x * 4, w - x, h, 4, stride, r);
+}
+
+static void box_vert_clamp4(uint8_t *d, const uint8_t *s, size_t w, size_t h, size_t r)
+{
+    uint32_t inv_s = (uint32_t)((UINT64_C(0x100000000) + 2 * r) / (2 * r + 1));
+    __m128i inv = _mm_set1_epi32((int)inv_s);
+    __m128i vr = _mm_set1_epi32((int)r), rp1 = _mm_set1_epi32((int)(r + 1));
+    size_t stride = w * 4, last = h - 1;
+    size_t x = 0;
+    for (; x + 4 <= w; x += 4) {
+        const uint8_t *sc = s + x * 4;
+        uint8_t *dc = d + x * 4;
+        __m128i p0a, p0b, p0c, p0d, pna, pnb, pnc, pnd;
+        sse_load4_rgba(sc, &p0a, &p0b, &p0c, &p0d);
+        sse_load4_rgba(sc + last * stride, &pna, &pnb, &pnc, &pnd);
+        /* p0 lanes <= 255, rp1 <= 1025 -> product <= 261375: use mullo_epi16? Wait: 255*1025 > 65535, use mul_epu32. */
+        __m128i m02, m13;
+        m02 = _mm_mul_epu32(p0a, rp1); m13 = _mm_mul_epu32(_mm_srli_epi64(p0a, 32), rp1);
+        __m128i s0 = _mm_add_epi32(vr, _mm_unpacklo_epi64(_mm_unpacklo_epi32(m02, m13), _mm_unpackhi_epi32(m02, m13)));
+        m02 = _mm_mul_epu32(p0b, rp1); m13 = _mm_mul_epu32(_mm_srli_epi64(p0b, 32), rp1);
+        __m128i s1 = _mm_add_epi32(vr, _mm_unpacklo_epi64(_mm_unpacklo_epi32(m02, m13), _mm_unpackhi_epi32(m02, m13)));
+        m02 = _mm_mul_epu32(p0c, rp1); m13 = _mm_mul_epu32(_mm_srli_epi64(p0c, 32), rp1);
+        __m128i s2 = _mm_add_epi32(vr, _mm_unpacklo_epi64(_mm_unpacklo_epi32(m02, m13), _mm_unpackhi_epi32(m02, m13)));
+        m02 = _mm_mul_epu32(p0d, rp1); m13 = _mm_mul_epu32(_mm_srli_epi64(p0d, 32), rp1);
+        __m128i s3 = _mm_add_epi32(vr, _mm_unpacklo_epi64(_mm_unpacklo_epi32(m02, m13), _mm_unpackhi_epi32(m02, m13)));
+        for (size_t k = 1; k <= r; k++) {
+            if (k <= last) {
+                __m128i a, b, c, e;
+                sse_load4_rgba(sc + k * stride, &a, &b, &c, &e);
+                s0 = _mm_add_epi32(s0, a); s1 = _mm_add_epi32(s1, b);
+                s2 = _mm_add_epi32(s2, c); s3 = _mm_add_epi32(s3, e);
+            } else {
+                s0 = _mm_add_epi32(s0, pna); s1 = _mm_add_epi32(s1, pnb);
+                s2 = _mm_add_epi32(s2, pnc); s3 = _mm_add_epi32(s3, pnd);
+            }
+        }
+        if (h > 2 * r + 1) {
+            size_t mid_e = last - r;
+            for (size_t i = 0; i < r; i++) {
+                sse_store4_rgba_div(dc + i * stride, s0, s1, s2, s3, inv);
+                __m128i a, b, c, e;
+                sse_load4_rgba(sc + (i + r + 1) * stride, &a, &b, &c, &e);
+                s0 = _mm_sub_epi32(_mm_add_epi32(s0, a), p0a);
+                s1 = _mm_sub_epi32(_mm_add_epi32(s1, b), p0b);
+                s2 = _mm_sub_epi32(_mm_add_epi32(s2, c), p0c);
+                s3 = _mm_sub_epi32(_mm_add_epi32(s3, e), p0d);
+            }
+            for (size_t i = r; i < mid_e; i++) {
+                sse_store4_rgba_div(dc + i * stride, s0, s1, s2, s3, inv);
+                __m128i a, b, c, e, u, v, p, q;
+                sse_load4_rgba(sc + (i + r + 1) * stride, &a, &b, &c, &e);
+                sse_load4_rgba(sc + (i - r) * stride, &u, &v, &p, &q);
+                s0 = _mm_sub_epi32(_mm_add_epi32(s0, a), u);
+                s1 = _mm_sub_epi32(_mm_add_epi32(s1, b), v);
+                s2 = _mm_sub_epi32(_mm_add_epi32(s2, c), p);
+                s3 = _mm_sub_epi32(_mm_add_epi32(s3, e), q);
+            }
+            for (size_t i = mid_e; i < h; i++) {
+                sse_store4_rgba_div(dc + i * stride, s0, s1, s2, s3, inv);
+                __m128i u, v, p, q;
+                sse_load4_rgba(sc + (i - r) * stride, &u, &v, &p, &q);
+                s0 = _mm_sub_epi32(_mm_add_epi32(s0, pna), u);
+                s1 = _mm_sub_epi32(_mm_add_epi32(s1, pnb), v);
+                s2 = _mm_sub_epi32(_mm_add_epi32(s2, pnc), p);
+                s3 = _mm_sub_epi32(_mm_add_epi32(s3, pnd), q);
+            }
+        } else {
+            for (size_t i = 0; i < h; i++) {
+                sse_store4_rgba_div(dc + i * stride, s0, s1, s2, s3, inv);
+                __m128i a = pna, b = pnb, c = pnc, e = pnd;
+                if (i + r + 1 <= last) sse_load4_rgba(sc + (i + r + 1) * stride, &a, &b, &c, &e);
+                __m128i u = p0a, v = p0b, p = p0c, q = p0d;
+                if (i >= r) sse_load4_rgba(sc + (i - r) * stride, &u, &v, &p, &q);
+                s0 = _mm_sub_epi32(_mm_add_epi32(s0, a), u);
+                s1 = _mm_sub_epi32(_mm_add_epi32(s1, b), v);
+                s2 = _mm_sub_epi32(_mm_add_epi32(s2, c), p);
+                s3 = _mm_sub_epi32(_mm_add_epi32(s3, e), q);
+            }
+        }
+    }
+    if (x < w) box_axis_clamp(d + x * 4, s + x * 4, w - x, h, 4, stride, r);
+}
+
 bool roman_filter(uint8_t *p, uint8_t *tmp, size_t w, size_t h,
                   size_t channels, size_t r, uint32_t *weights)
 {
@@ -513,7 +719,7 @@ bool roman_filter(uint8_t *p, uint8_t *tmp, size_t w, size_t h,
         gaussian_axis(p, tmp, w, h, 4, w * 4, r, weights);
     } else {
         box_axis(tmp, p, h, w, w * 4, 4, r);
-        box_axis(p, tmp, w, h, 4, w * 4, r);
+        box_vert4(p, tmp, w, h, r);
     }
     return true;
 }
@@ -523,7 +729,7 @@ bool roman_filter_clamp(uint8_t *p, uint8_t *tmp, size_t w, size_t h, size_t cha
     if (channels != 4 || !r) return roman_scalar_filter_clamp(p, tmp, w, h, channels, r);
     if (!p || !tmp || p == tmp || !w || !h || w > SIZE_MAX / 4 / h || r > 1024) return false;
     box_axis_clamp(tmp, p, h, w, w * 4, 4, r);
-    box_axis_clamp(p, tmp, w, h, 4, w * 4, r);
+    box_vert_clamp4(p, tmp, w, h, r);
     return true;
 }
 
@@ -650,6 +856,47 @@ static inline __m128i sse_bgra_to_rgba(__m128i p)
 #endif
 }
 
+void roman_rgb565_to_argb(uint32_t *dst, const uint16_t *src, int32_t count, bool swap_bytes)
+{
+    if (count < 8 || !dst || !src) {
+        roman_scalar_rgb565_to_argb(dst, src, count, swap_bytes);
+        return;
+    }
+    __m128i zero = _mm_setzero_si128();
+    __m128i m5 = _mm_set1_epi32(31), m6 = _mm_set1_epi32(63);
+    __m128i alpha = _mm_set1_epi32((int)0xff000000u);
+    int32_t i = 0;
+    for (; i + 8 <= count; i += 8) {
+        __m128i v = _mm_loadu_si128((const __m128i *)(src + i));
+        if (swap_bytes) {
+#ifdef __SSSE3__
+            const __m128i bswap = _mm_setr_epi8(1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14);
+            v = _mm_shuffle_epi8(v, bswap);
+#else
+            v = _mm_or_si128(_mm_slli_epi16(v, 8), _mm_srli_epi16(v, 8));
+#endif
+        }
+        __m128i v0 = _mm_unpacklo_epi16(v, zero);
+        __m128i v1 = _mm_unpackhi_epi16(v, zero);
+        __m128i r5 = _mm_srli_epi32(v0, 11);
+        __m128i g6 = _mm_and_si128(_mm_srli_epi32(v0, 5), m6);
+        __m128i b5 = _mm_and_si128(v0, m5);
+        __m128i r = _mm_slli_epi32(_mm_or_si128(_mm_slli_epi32(r5, 3), _mm_srli_epi32(r5, 2)), 16);
+        __m128i g = _mm_slli_epi32(_mm_or_si128(_mm_slli_epi32(g6, 2), _mm_srli_epi32(g6, 4)), 8);
+        __m128i b = _mm_or_si128(_mm_slli_epi32(b5, 3), _mm_srli_epi32(b5, 2));
+        _mm_storeu_si128((__m128i *)(dst + i), _mm_or_si128(_mm_or_si128(alpha, r), _mm_or_si128(g, b)));
+
+        r5 = _mm_srli_epi32(v1, 11);
+        g6 = _mm_and_si128(_mm_srli_epi32(v1, 5), m6);
+        b5 = _mm_and_si128(v1, m5);
+        r = _mm_slli_epi32(_mm_or_si128(_mm_slli_epi32(r5, 3), _mm_srli_epi32(r5, 2)), 16);
+        g = _mm_slli_epi32(_mm_or_si128(_mm_slli_epi32(g6, 2), _mm_srli_epi32(g6, 4)), 8);
+        b = _mm_or_si128(_mm_slli_epi32(b5, 3), _mm_srli_epi32(b5, 2));
+        _mm_storeu_si128((__m128i *)(dst + i + 4), _mm_or_si128(_mm_or_si128(alpha, r), _mm_or_si128(g, b)));
+    }
+    if (i < count) roman_scalar_rgb565_to_argb(dst + i, src + i, count - i, swap_bytes);
+}
+
 void roman_argb_to_rgba8888(uint8_t *dst, const uint32_t *src, int32_t count, bool unpremultiply)
 {
     if (count < 4 || !dst || !src) {
@@ -664,10 +911,13 @@ void roman_argb_to_rgba8888(uint8_t *dst, const uint32_t *src, int32_t count, bo
         }
     } else {
         __m128i all_ff = _mm_set1_epi8((char)-1);
+        __m128i zero = _mm_setzero_si128();
         for (; i + 4 <= count; i += 4) {
             __m128i p = _mm_loadu_si128((const __m128i *)(src + i));
             if ((_mm_movemask_epi8(_mm_cmpeq_epi8(p, all_ff)) & 0x8888) == 0x8888) {
                 _mm_storeu_si128((__m128i *)(dst + (size_t)i * 4), sse_bgra_to_rgba(p));
+            } else if ((_mm_movemask_epi8(_mm_cmpeq_epi8(p, zero)) & 0x8888) == 0x8888) {
+                _mm_storeu_si128((__m128i *)(dst + (size_t)i * 4), zero);
             } else {
                 roman_scalar_argb_to_rgba8888(dst + (size_t)i * 4, src + i, 4, true);
             }

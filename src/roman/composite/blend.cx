@@ -119,37 +119,33 @@ priv fn roman_compose_full(u32* dst, u32* src, i32 count, u32 op) {
         return;
     }
     if op == ROMAN_IN {
-        for (i32 i = 0; i < count; i++) { dst[i] = roman_scale(src[i], dst[i] >> 24); }
+        for (i32 i = 0; i < count; i++) {
+            let da = dst[i] >> 24;
+            dst[i] = da == 0u ? 0u : (da == 255u ? src[i] : roman_scale(src[i], da));
+        }
         return;
     }
     if op == ROMAN_DST_IN {
-        i32 i = 0;
-        for (; i + 1 < count; i += 2) {
-            let a0 = src[i] >> 24;
-            let a1 = src[i + 1] >> 24;
-            let d0 = dst[i];
-            let d1 = dst[i + 1];
-            dst[i] = roman_scale(d0, a0);
-            dst[i + 1] = roman_scale(d1, a1);
+        for (i32 i = 0; i < count; i++) {
+            let a = src[i] >> 24;
+            if a == 255u { continue; }
+            dst[i] = a == 0u ? 0u : roman_scale(dst[i], a);
         }
-        if i < count { dst[i] = roman_scale(dst[i], src[i] >> 24); }
         return;
     }
     if op == ROMAN_OUT {
-        for (i32 i = 0; i < count; i++) { dst[i] = roman_scale(src[i], 255u - (dst[i] >> 24)); }
+        for (i32 i = 0; i < count; i++) {
+            let inv = 255u - (dst[i] >> 24);
+            dst[i] = inv == 0u ? 0u : (inv == 255u ? src[i] : roman_scale(src[i], inv));
+        }
         return;
     }
     if op == ROMAN_DST_OUT {
-        i32 i = 0;
-        for (; i + 1 < count; i += 2) {
-            let a0 = 255u - (src[i] >> 24);
-            let a1 = 255u - (src[i + 1] >> 24);
-            let d0 = dst[i];
-            let d1 = dst[i + 1];
-            dst[i] = roman_scale(d0, a0);
-            dst[i + 1] = roman_scale(d1, a1);
+        for (i32 i = 0; i < count; i++) {
+            let inv = 255u - (src[i] >> 24);
+            if inv == 255u { continue; }
+            dst[i] = inv == 0u ? 0u : roman_scale(dst[i], inv);
         }
-        if i < count { dst[i] = roman_scale(dst[i], 255u - (src[i] >> 24)); }
         return;
     }
     if op == ROMAN_DST_OVER {

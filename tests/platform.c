@@ -48,12 +48,16 @@ static void rows(void)
     uint8_t m8[N],a8[N],b8[N];
     for(int n=1;n<N-1;n++){
         for(unsigned j=0;j<16;j++){
-            uint32_t col=j==0?0xff123456u:j==1?0x00abcdefu:next_word();
+            uint32_t col=j==0?0xff123456u:j==1?0x00abcdefu:j==2?0x80336699u:next_word();
             for(int i=0;i<N;i++){
-                m8[i]=(uint8_t)(next_word()>>24);
+                if(j==3) m8[i]=0;
+                else if(j==4) m8[i]=255;
+                else m8[i]=(uint8_t)(next_word()>>24);
                 a[i]=b[i]=roman_premultiply(next_word());
                 a8[i]=b8[i]=(uint8_t)(next_word()>>24);
-                mask[i]=next_word();
+                if(j==3) mask[i]=0x00123456u;
+                else if(j==4) mask[i]=0xff123456u;
+                else mask[i]=next_word();
             }
             roman_ink_row(a+1,NULL,m8+1,n,col);
             roman_scalar_ink_row(b+1,NULL,m8+1,n,col);
@@ -70,6 +74,17 @@ static void rows(void)
             roman_scalar_span(b,1,1+n,pre,samples);
             assert(!memcmp(a,b,sizeof a));
         }
+        /* roman_extract_alpha: out-of-place and in-place compaction. */
+        uint32_t esrc[N], einp[N];
+        uint8_t ea[N], eb[N];
+        memset(ea,0x5a,sizeof ea); memset(eb,0x5a,sizeof eb);
+        for(int i=0;i<N;i++)esrc[i]=einp[i]=next_word();
+        roman_extract_alpha(esrc+1,ea+1,(size_t)n);
+        roman_scalar_extract_alpha(esrc+1,eb+1,(size_t)n);
+        assert(!memcmp(ea,eb,sizeof ea));
+        roman_extract_alpha(einp,(uint8_t *)einp,(size_t)n);
+        roman_scalar_extract_alpha(esrc,eb,(size_t)n);
+        assert(!memcmp(einp,eb,(size_t)n));
     }
     /* Verify split NEON box fill matches scalar Cx_Roman__fill bit-for-bit. */
     uint32_t ba[48*40],bb[48*40];
@@ -161,7 +176,7 @@ static void filters(void)
             }
         }
     }
-    /* RGB565 SIMD vs scalar (little-endian + byte-swapped, dither=false & dither=true). */
+    /* RGB565 <-> ARGB32 SIMD vs scalar (little-endian + byte-swapped, dither=false & dither=true). */
     uint16_t r5a[53],r5b[53];
     for(int sw=0;sw<2;sw++){
         for(int dith=0;dith<2;dith++){
@@ -172,12 +187,18 @@ static void filters(void)
                 assert(!memcmp(r5a,r5b,(size_t)n*sizeof(uint16_t)));
             }
         }
+        for(int n=1;n<53;n++){
+            for(int i=0;i<53;i++)r5a[i]=(uint16_t)next_word();
+            roman_rgb565_to_argb(ma,r5a,n,sw!=0);
+            roman_scalar_rgb565_to_argb(mb,r5a,n,sw!=0);
+            assert(!memcmp(ma,mb,(size_t)n*4));
+        }
     }
-    /* RGBA8888 SIMD vs scalar (premul + unpremul on opaque and translucent rows). */
+    /* RGBA8888 SIMD vs scalar (premul + unpremul on opaque, all-zero, and translucent rows). */
     uint8_t ra8[53*4], rb8[53*4];
     for(int unpre=0;unpre<2;unpre++){
         for(int n=1;n<53;n++){
-            for(int i=0;i<53;i++)ma[i]=roman_premultiply((i&7)?(0xff000000u|(next_word()&0xffffffu)):next_word());
+            for(int i=0;i<53;i++)ma[i]=(n%3==0)?0u:roman_premultiply((i&7)?(0xff000000u|(next_word()&0xffffffu)):next_word());
             roman_argb_to_rgba8888(ra8,ma,n,unpre!=0);
             roman_scalar_argb_to_rgba8888(rb8,ma,n,unpre!=0);
             assert(!memcmp(ra8,rb8,(size_t)n*4));
@@ -326,6 +347,20 @@ static void parallel_and_accel(void)
     ops.clear_rect=mock_clear_miss;
     roman_clear_rect_ex(tf,0,0,64,48,0xff445566u,&ops);
     assert(hits==2 && full[0]==0xff445566u);
+    /* Verify clear_rect across unaligned sub-rects, uniform-byte and arbitrary colors. */
+    uint32_t clear_colors[5]={0x00000000u,0xffffffffu,0x80808080u,0xff112233u,0x7f445566u};
+    for(int ci=0;ci<5;ci++){
+        uint32_t c=clear_colors[ci], pre=roman_premultiply(c);
+        int rx=1+(ci%5), ry=2+(ci%3), rw=27+ci*3, rh=11+ci*2;
+        memset(full,0xaa,sizeof full);
+        memset(bands,0xaa,sizeof bands);
+        roman_clear_rect(tf,rx,ry,rw,rh,c);
+        for(int j=ry;j<ry+rh;j++)for(int i=rx;i<rx+rw;i++)bands[(size_t)j*64+i]=pre;
+        assert(!memcmp(full,bands,sizeof full));
+        roman_clear_rect(tf,0,0,64,48,c);
+        roman_fill_u32_scalar(bands,64*48,pre);
+        assert(!memcmp(full,bands,sizeof full));
+    }
     uint32_t tile[16*16];
     for(int i=0;i<256;i++)tile[i]=0x80224466u;
     roman_draw_image_ex(tf,(RomanWindow){0,0,64,48},(RomanTarget){tile,16,16,16},

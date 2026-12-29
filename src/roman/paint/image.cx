@@ -427,7 +427,10 @@ pub struct RomanImage {
                 let q = b[i-ox];
                 if (p | q) != 0u {
                     let color = roman_bilinear(p,p,q,q,0u,v.weight);
-                    roman_span(dst,i,i+1,color,256);
+                    if color != 0u {
+                        let inv = 255u - (color >> 24);
+                        dst[i] = inv == 0u ? color : color + roman_scale(dst[i], inv);
+                    }
                 }
             }
             return;

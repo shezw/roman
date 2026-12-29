@@ -45,12 +45,10 @@ priv fn conic_t(f32 u, f32 v, f32 start_rad, f32 sweep_rad) -> f32 {
 
 // 4x4 Bayer ordered threshold in [0..15] for spatial gradient dithering.
 priv fn bayer4_idx(i32 x, i32 y) -> u32 {
-    let idx = ((y & 3) << 2) | (x & 3);
-    if idx == 0 { return 0u; } if idx == 1 { return 8u; } if idx == 2 { return 2u; } if idx == 3 { return 10u; }
-    if idx == 4 { return 12u; } if idx == 5 { return 4u; } if idx == 6 { return 14u; } if idx == 7 { return 6u; }
-    if idx == 8 { return 3u; } if idx == 9 { return 11u; } if idx == 10 { return 1u; } if idx == 11 { return 9u; }
-    if idx == 12 { return 15u; } if idx == 13 { return 7u; } if idx == 14 { return 13u; }
-    return 5u;
+    let bx = (x & 3) as <u32>;
+    let by = (y & 3) as <u32>;
+    let v = bx ^ by;
+    return ((v & 1u) << 3) | ((by & 1u) << 2) | (v & 2u) | ((by & 2u) >> 1);
 }
 
 priv fn roman_ramp_lookup_dither(u32* ramp, f32 t, u8 spread, f32 bias) -> u32 {

@@ -3,7 +3,8 @@ import roman.geometry.line;
 import roman.composite.argb;
 
 // A straight band has at most two partially covered pixels per row.
-priv fn roman_band(u32* row, i32 left, i32 right, i32 height, u32 src) {
+priv fn roman_band_with(u32* row, i32 left, i32 right, i32 height, u32 src,
+                        fn(u32*, i32, i32, u32, i32)? span_fn) {
     i32 x = left >> 4;
     let end = right >> 4;
     if x == end {
@@ -14,10 +15,18 @@ priv fn roman_band(u32* row, i32 left, i32 right, i32 height, u32 src) {
         roman_span(row, x, x + 1, src, (16 - (left & 15)) * height);
         x += 1;
     }
-    roman_span(row, x, end, src, 16 * height);
+    if span_fn != null && end - x >= 4 {
+        span_fn(row, x, end, src, 16 * height);
+    } else {
+        roman_span(row, x, end, src, 16 * height);
+    }
     if (right & 15) != 0 {
         roman_span(row, end, end + 1, src, (right & 15) * height);
     }
+}
+
+priv fn roman_band(u32* row, i32 left, i32 right, i32 height, u32 src) {
+    roman_band_with(row, left, right, height, src, null);
 }
 
 pub fn roman_rectangle(u32[] pixels, usize stride, RomanBounds area, u32 src) {
@@ -220,7 +229,7 @@ pub struct RomanArcs {
             let first = roman_max(y * 16, area.top);
             let last = roman_min(y * 16 + 16, area.bottom);
             if first >= b.top + self.top && last <= b.bottom - self.bottom {
-                roman_band(row, area.left, area.right, last - first, src);
+                roman_band_with(row, area.left, area.right, last - first, src, span_fn);
                 continue;
             }
             for (i32 sy = first; sy < last; sy++) {
@@ -299,12 +308,12 @@ pub fn roman_border_with(u32[] pixels, usize stride, RomanBounds clip, RomanBox 
             let l = roman_min(area.right,b.left);
             let r = roman_max(area.left,b.right);
             if area.left < l {
-                roman_band(row,area.left,l,count,src);
-                if fold_y { roman_band(other,area.left,l,count,src); }
+                roman_band_with(row,area.left,l,count,src,span_fn);
+                if fold_y { roman_band_with(other,area.left,l,count,src,span_fn); }
             }
             if r < area.right {
-                roman_band(row,r,area.right,count,src);
-                if fold_y { roman_band(other,r,area.right,count,src); }
+                roman_band_with(row,r,area.right,count,src,span_fn);
+                if fold_y { roman_band_with(other,r,area.right,count,src,span_fn); }
             }
             continue;
         }

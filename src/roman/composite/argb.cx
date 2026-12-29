@@ -37,7 +37,14 @@ pub fn roman_span(u32* row, i32 begin, i32 end, u32 src, i32 samples) {
     if src == 0u { return; }
     let inverse = 255u - (src >> 24);
     if inverse == 0u {
-        for (i32 x = begin; x < end; x++) { row[x] = src; }
+        i32 x = begin;
+        for (; x + 4 <= end; x += 4) {
+            row[x] = src;
+            row[x + 1] = src;
+            row[x + 2] = src;
+            row[x + 3] = src;
+        }
+        for (; x < end; x++) { row[x] = src; }
     } else {
         for (i32 x = begin; x < end; x++) {
             row[x] = src + roman_scale(row[x], inverse);
@@ -76,7 +83,9 @@ pub fn roman_bilinear(u32 a, u32 b, u32 c, u32 d, u32 fx, u32 fy) -> u32 {
 // Multiply associated channels by mask alpha, including destination alpha.
 pub fn roman_mask_row(u32* row, u32* mask, i32 count) {
     for (i32 i = 0; i < count; i++) {
-        row[i] = roman_scale(row[i], mask[i] >> 24);
+        let m = mask[i] >> 24;
+        if m == 255u { continue; }
+        row[i] = m == 0u ? 0u : roman_scale(row[i], m);
     }
 }
 
@@ -98,6 +107,7 @@ pub fn roman_ink_row(u32*? dst, u8*? alpha, u8* mask, i32 count, u32 argb) {
         if ia < 255u {
             for (i32 i = 0; i < count; i++) {
                 let m = mask[i] as <u32>;
+                if m == 0u { continue; }
                 let v_lo = ink_lo * m + round;
                 let v_hi = ink_hi * m + round;
                 let s_lo = ((v_lo + ((v_lo >> 8) & pm)) >> 8) & pm;
@@ -130,7 +140,9 @@ pub fn roman_ink_row(u32*? dst, u8*? alpha, u8* mask, i32 count, u32 argb) {
         }
     } else if alpha != null {
         for (i32 i = 0; i < count; i++) {
-            let sa = roman_argb_div255(ia * (mask[i] as <u32>));
+            let m = mask[i] as <u32>;
+            if m == 0u { continue; }
+            let sa = ia == 255u ? m : roman_argb_div255(ia * m);
             let d = alpha[i] as <u32>;
             alpha[i] = (sa + roman_argb_div255(d * (255u - sa))) as <u8>;
         }
