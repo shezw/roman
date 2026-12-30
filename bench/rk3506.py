@@ -39,7 +39,7 @@ def build_neon(args):
             '-Dc_args=["-O3", "-fno-math-errno", "-ffunction-sections", "-fdata-sections", "-DCAIRO_NO_MUTEX=1"]',
             '--cross-file',args.meson_cross],check=True)
     sp.run(['ninja','-C',build,'pixman/libpixman-1.a'],check=True)
-    # Roman now enables ARMv7 NEON natively in c/roman.c + c/platform/neon.h.
+    # Roman now enables ARMv7 NEON natively in src/roman.c + src/platform/neon.h.
     for name in ('cairo','roman'):
         runtime = getattr(args,name)/'runtime'
         rules = runtime/'CMakeFiles'

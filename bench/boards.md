@@ -6,7 +6,7 @@
 
 **三组对照（纯 CPU 0 NEON / 默认构建 / 手写 NEON）全部 62/62 全胜：**
 1. **纯 CPU（`-mfpu=vfpv4`，确认 0 条 NEON 指令）**：Roman 达成 **62/62 全胜**（初版基线 33/62），19 项 Aster 界面场景 **19/19**、16 项 CSS 混合模式 **16/16** 全部领先；`gradient`（**1.06×**）、`copy`（**1.15×**）、`add`（**1.18×**）、`shadow_bilinear`（**2.08×**）及全部 `blend_*`（**1.32×–2.65×**）均超过纯 CPU Cairo + Pixman。
-2. **默认构建（Roman 原生 ARMv7 NEON vs Aster 默认 Cairo）**：`c/roman.c` 与 `c/platform/neon.h` 默认启用 ARMv7 NEON，并用 `__attribute__((target("no-neon")))` 保护生成的 CX 标量代码（消除 Clang 在 Cortex-A7 上把 `Cx_RomanArcs__draw` 从 1.7 KB 膨胀到 14.7 KB 及 NEON→ARM `vmov` 停顿的反噬）。Roman 默认构建对 Aster 默认 Cairo 达成 **62/62 全胜**。
+2. **默认构建（Roman 原生 ARMv7 NEON vs Aster 默认 Cairo）**：`src/roman.c` 与 `src/platform/neon.h` 默认启用 ARMv7 NEON，并用 `__attribute__((target("no-neon")))` 保护 `src/raster/coverage.c` 中的标量圆角覆盖代码（消除 Clang 在 Cortex-A7 上的代码膨胀及 NEON→ARM `vmov` 停顿）。Roman 默认构建对 Aster 默认 Cairo 达成 **62/62 全胜**。
 3. **满配 NEON 对照（Pixman ARM NEON 汇编 vs Roman 原生 ARMv7 NEON）**：Roman 达成 **62/62 全胜**（初版 37/62），19 项界面场景 **19/19**、16 项 CSS 混合模式 **16/16** 全部快于 Pixman ARM NEON 汇编；`add`（**1.35×**）、`rect`（**1.44×**）、`glyph_a8`（**1.27×**）、`glyph`（**1.02×**）、`gradient`（**1.20×**）、`round`（**2.21×**）、`round_border`（**2.83×**）、`clip_in`（**3.17×**）、`blend_multiply`（**5.06×**）、`blend_add`（**3.45×**）均领先。
 
 单位为 ms/次。三组依次为纯 CPU（禁用 NEON）、默认 Cairo 对 Roman 原生 ARMv7 NEON、Pixman NEON 对 Roman 原生 ARMv7 NEON；比值列为同组 Cairo 用时除以 Roman 用时，大于 1 表示 Roman 更快。

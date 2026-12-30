@@ -38,7 +38,8 @@ def build(tag,base):
     if tag=='scalar':
         core=d/'CMakeFiles/roman_core.dir'
         o=a.out/'scalar-core.o'
-        sp.run([compiler,*toolchain,*flags(core),'-DROMAN_FORCE_SCALAR=1','-c',here.parent/'c/roman.c','-o',o],cwd=d,check=True)
+        amalg=here.parent/'dist/roman_amalgamation.c'
+        sp.run([compiler,*toolchain,*flags(core),'-DROMAN_FORCE_SCALAR=1','-I'+str(here.parent/'dist'),'-c',amalg,'-o',o],cwd=d,check=True)
         cmd.insert(idx-1,o)
     sp.run(cmd,cwd=d,check=True)
 tags=['cairo','legacy','scalar','roman']

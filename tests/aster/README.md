@@ -1,12 +1,12 @@
 # 在 Aster 中启用 Roman
 
-Roman 单后端构建使用 CX 完成矢量绘制、Canvas 合成、图案采样、字形与阴影遮罩和模糊，无需准备、编译或链接 Pixman。Aster 负责场景、排版、解码、调度和平台。选择 Cairo 或 ThorVG 的构建仍保留各自的依赖。混合构建中的共用像素入口仍使用 Pixman，需要独立交付时请关闭另外两个软件后端。
+Roman 单后端构建使用纯 C11 完成矢量绘制、Canvas 合成、图案采样、字形与阴影遮罩和模糊，无需准备、编译或链接 Pixman。Aster 负责场景、排版、解码、调度和平台。选择 Cairo 或 ThorVG 的构建仍保留各自的依赖。混合构建中的共用像素入口仍使用 Pixman，需要独立交付时请关闭另外两个软件后端。
 
 [分层和分块](../../README.md#分层和分块) · [62 项同机性能对照](../../bench/README.md) · [25 个 CSS 效果差分](../../bench/results/css.csv)
 
 ## 构建
 
-在 language-cx 根目录运行。两个仓库目录不同时调整 `ASTER`。构建需要已生成的宿主 `cxc2` 及 Aster 原有的依赖和工具。CMake 先用 CX 编译器生成 C，再用目标 C 工具链编译。可以用 `ROMAN_CXC` 和 `ROMAN_RUNTIME` 覆盖工具路径。
+在 language-cx 根目录运行。两个仓库目录不同时调整 `ASTER`。Roman 为纯 C11 实现，无需 CX 编译器，直接由目标 C 工具链通过 `Roman.cmake` 编译。
 
 ```sh
 ASTER="$(cd ../aster/Aster && pwd)"
@@ -43,7 +43,7 @@ Aster 主仓开关默认关闭。在显式选择时用 `ASTER_ROMAN` 或宿主�
 
 指定 `-DSPICA_USE_ROMAN=ON` 后，顶栏、标签页和菜单共享 Roman。默认仍为 Cairo。预构建模式读取 Aster 缓存，Roman 单后端不会加入旧的 Pixman 静态库。Aster 的 `runtime/image.cmake` 和 `tools/prepare_pixel_kernels.py` 仍从 Cairo 源码提取 PNG 行转换、几何和虚线辅助代码。下文所说的去依赖指不链接 libcairo，且无 Pixman 编译和链接输入。
 
-以下命令复现带 XJS 适配的开发树配置。使用上游默认 QuickJS 时省略 ASTER_JS_ENGINE 和 ASTER_XJS_ROOT 两个参数。需要已构建的 `cxc/build/cxc2`、与当前源码一致的 [XJS 静态库](https://github.com/shezw/xjs) `projects/xjs/build/libxjs.a` 和相邻的 Aster、Spica、aster-macos-acc2d 仓库。请将下列构建目录与上面的 MCU_MINIMAL 目录分开。
+以下命令复现带 XJS 适配的开发树配置。使用上游默认 QuickJS 时省略 ASTER_JS_ENGINE 和 ASTER_XJS_ROOT 两个参数。需要与当前源码一致的 [XJS 静态库](https://github.com/shezw/xjs) `projects/xjs/build/libxjs.a` 和相邻的 Aster、Spica、aster-macos-acc2d 仓库。请将下列构建目录与上面的 MCU_MINIMAL 目录分开。
 
 ```sh
 ROMAN="$PWD/libs/roman"

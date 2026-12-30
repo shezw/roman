@@ -1,9 +1,9 @@
-/* Compare the dispatched kernels with the generated scalar code in the same
- * translation unit. Compile only for tests, with roman-generated.inc on -I. */
+/* Compare the dispatched SIMD kernels with the C11 scalar core in the same
+ * translation unit, and verify parallel bands, accel hooks, and regression cases. */
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#include "../c/roman.c"
+#include "../src/roman.c"
 
 #ifdef ROMAN_SIMD
 static uint32_t seed=46327;
@@ -86,7 +86,7 @@ static void rows(void)
         roman_scalar_extract_alpha(esrc,eb,(size_t)n);
         assert(!memcmp(einp,eb,(size_t)n));
     }
-    /* Verify split NEON box fill matches scalar Cx_Roman__fill bit-for-bit. */
+    /* Verify split SIMD box fill matches scalar roman_canvas_fill bit-for-bit. */
     uint32_t ba[48*40],bb[48*40];
     for(unsigned t=0;t<16;t++){
         for(size_t i=0;i<48*40;i++)ba[i]=bb[i]=roman_premultiply(next_word());
@@ -96,9 +96,9 @@ static void rows(void)
         RomanWindow clip={1.5f,1.25f,46.25f,38.75f};
         uint32_t col=t==0?0xff224466u:next_word();
         roman_fill_box((RomanTarget){ba,48,40,48},clip,&box,NULL,col);
-        Cx_Roman view=view_of((RomanTarget){bb,48,40,48},clip);
-        Cx_RomanBox shape=shape_of(&box);
-        Cx_Roman__fill(&view,&shape,col);
+        RomanCanvas view=view_of((RomanTarget){bb,48,40,48},clip);
+        RomanBox shape=shape_of(&box);
+        roman_canvas_fill(&view,&shape,col);
         assert(!memcmp(ba,bb,sizeof ba));
     }
     /* Verify scaled bilinear image draw SIMD vs scalar bit-for-bit (both sw<=255 and sw>255). */
@@ -111,10 +111,10 @@ static void rows(void)
                             :(RomanWindow){3.25f,2.75f,27.25f,20.75f};
         uint8_t opq=(t&1)?173:255;
         roman_draw_image((RomanTarget){ia,64,48,64},clip,(RomanTarget){isrc,24,18,24},area,opq,false);
-        Cx_Roman view=view_of((RomanTarget){ib,64,48,64},clip);
-        Cx_RomanImage im={0};
-        Cx_RomanImage__attach(&im,(CxMutSlice_u32){isrc,24*18},24,18,24);
-        Cx_Roman__image(&view,&im,area.left,area.top,area.right-area.left,area.bottom-area.top,opq,false);
+        RomanCanvas view=view_of((RomanTarget){ib,64,48,64},clip);
+        RomanImage im={0};
+        roman_image_attach(&im,isrc,24*18,24,18,24);
+        roman_canvas_image(&view,&im,area.left,area.top,area.right-area.left,area.bottom-area.top,opq,false);
         assert(!memcmp(ia,ib,sizeof ia));
     }
     static uint32_t wsrc[300*8], wa[160*12], wb[160*12];
@@ -125,10 +125,10 @@ static void rows(void)
         RomanWindow area={2.25f,t?1.0f:1.35f,154.5f,t?9.0f:10.65f};
         uint8_t opq=t?255:190;
         roman_draw_image((RomanTarget){wa,160,12,160},clip,(RomanTarget){wsrc,300,8,300},area,opq,false);
-        Cx_Roman view=view_of((RomanTarget){wb,160,12,160},clip);
-        Cx_RomanImage im={0};
-        Cx_RomanImage__attach(&im,(CxMutSlice_u32){wsrc,300*8},300,8,300);
-        Cx_Roman__image(&view,&im,area.left,area.top,area.right-area.left,area.bottom-area.top,opq,false);
+        RomanCanvas view=view_of((RomanTarget){wb,160,12,160},clip);
+        RomanImage im={0};
+        roman_image_attach(&im,wsrc,300*8,300,8,300);
+        roman_canvas_image(&view,&im,area.left,area.top,area.right-area.left,area.bottom-area.top,opq,false);
         assert(!memcmp(wa,wb,sizeof wa));
     }
 }
@@ -232,24 +232,24 @@ static void filters(void)
         }
     }
     /* roman_sample_strip_ramp SIMD vs scalar (radial fr=0/fr>0/2-circle, linear 3-stop, vertical linear, 2-stop). */
-    Cx_RomanStop gstops[3]={{0.0f,0xffff5f6du},{0.5f,0x99ffc371u},{1.0f,0xff38bdf8u}};
-    Cx_RomanStop lstops[2]={{0.0f,0xff112233u},{1.0f,0xffeef4ffu}};
+    RomanStop gstops[3]={{0.0f,0xffff5f6du},{0.5f,0x99ffc371u},{1.0f,0xff38bdf8u}};
+    RomanStop lstops[2]={{0.0f,0xff112233u},{1.0f,0xffeef4ffu}};
     uint32_t gramp[513];
     for(int kind=0;kind<6;kind++){
-        Cx_RomanInk ink={0};
+        RomanInk ink={0};
         if(kind<3){
-            ink.stops=(CxMutSlice_RomanStop){gstops,3};
+            ink.stops=gstops; ink.stop_count=3;
             ink.radial=true;
             ink.a=1.0f/40.0f; ink.d=1.0f/40.0f; ink.e=-0.6f; ink.f=-0.4f;
             if(kind==1){ ink.fr=0.25f; }
             if(kind==2){ ink.fx=0.25f; ink.fy=-0.15f; ink.fr=0.2f; }
             assert(roman_gradient_ramp(&ink,gramp));
         }else if(kind<5){
-            ink.stops=(CxMutSlice_RomanStop){gstops,3};
+            ink.stops=gstops; ink.stop_count=3;
             ink.a=kind==3?(1.0f/45.0f):0.0f; ink.c=1.0f/60.0f; ink.e=-0.1f;
             assert(roman_gradient_ramp(&ink,gramp));
         }else{
-            ink.stops=(CxMutSlice_RomanStop){lstops,2};
+            ink.stops=lstops; ink.stop_count=2;
             ink.a=1.0f/45.0f; ink.c=1.0f/60.0f; ink.e=-0.1f;
         }
         uint32_t *rmp=kind<5?gramp:NULL;
@@ -358,7 +358,7 @@ static void parallel_and_accel(void)
         for(int j=ry;j<ry+rh;j++)for(int i=rx;i<rx+rw;i++)bands[(size_t)j*64+i]=pre;
         assert(!memcmp(full,bands,sizeof full));
         roman_clear_rect(tf,0,0,64,48,c);
-        roman_fill_u32_scalar(bands,64*48,pre);
+        for(size_t i=0;i<64*48;i++)bands[i]=pre;
         assert(!memcmp(full,bands,sizeof full));
     }
     uint32_t tile[16*16];
@@ -592,6 +592,48 @@ static void parallel_and_accel(void)
             assert(!memcmp(r1,r2,sizeof r1));
         }
     }
+
+    /* Diagonal 2-stop linear gradient (opaque and translucent): fused ramp fast path vs exact oracle,
+     * band-slicing parity, and dst_empty parity. */
+    {
+        uint32_t colors[2][2]={{0xffff5f6du,0xff38bdf8u},{0xffff5f6du,0x5a38bdf8u}};
+        for(int tc=0;tc<2;tc++){
+            uint32_t bg=tc?0xff1a2230u:0u;
+            for(int i=0;i<96*80;i++)r1[i]=r2[i]=bg;
+            RomanPath *lp=roman_path_begin(pmem,0,2);
+            assert(lp && roman_use_stops(lp,2));
+            roman_stop(lp,0,0.0f,colors[tc][0]);
+            roman_stop(lp,1,1.0f,colors[tc][1]);
+            RomanBrush lbr={.a=1.0f/96.0f,.c=1.0f/80.0f,.e=-0.25f};
+            roman_gradient_box((RomanTarget){r1,96,80,96},(RomanWindow){0,0,96,80},&gbox,lp,0,0,lbr);
+            for(int w=0;w<4;w++){
+                RomanWindow band;
+                if(roman_slice_clip((RomanWindow){0,0,96,80},w,4,&band))
+                    roman_gradient_box((RomanTarget){r2,96,80,96},band,&gbox,lp,0,0,lbr);
+            }
+            assert(!memcmp(r1,r2,sizeof r1));
+            RomanStop ref_stops[2]={{0.0f,colors[tc][0]},{1.0f,colors[tc][1]}};
+            RomanInk ref_ink={.stops=ref_stops,.stop_count=2,.a=lbr.a,.c=lbr.c,.e=lbr.e};
+            for(int y=0;y<80;y++){
+                for(int x=0;x<96;x++){
+                    uint32_t s=roman_ink_sample(&ref_ink,(float)x+0.5f,(float)y+0.5f);
+                    uint32_t exp=bg;
+                    roman_over_row(&exp,&s,1,255u);
+                    uint32_t got=r1[y*96+x];
+                    for(int sh=0;sh<32;sh+=8){
+                        int d=(int)((got>>sh)&255u)-(int)((exp>>sh)&255u);
+                        assert(d>=-1 && d<=1);
+                    }
+                }
+            }
+            if(!tc){
+                memset(r2,0,sizeof r2);
+                lbr.dst_empty=true;
+                roman_gradient_box((RomanTarget){r2,96,80,96},(RomanWindow){0,0,96,80},&gbox,lp,0,0,lbr);
+                assert(!memcmp(r1,r2,sizeof r1));
+            }
+        }
+    }
 }
 
 int main(void)
@@ -600,11 +642,11 @@ int main(void)
 #ifdef ROMAN_NEON
     rows();
     filters();
-    puts("PASS NEON vs CX scalar: 28 operators, alpha, tails, scaled blit, Q16/box/clamp/matrix/RGB565");
+    puts("PASS NEON vs C11 scalar: 28 operators, alpha, tails, scaled blit, Q16/box/clamp/matrix/RGB565");
 #elif defined(ROMAN_SSE2)
     rows();
     filters();
-    puts("PASS SSE2 vs CX scalar: 28 operators, alpha, tails, scaled blit, Q16/box/clamp/matrix/RGB565");
+    puts("PASS SSE2 vs C11 scalar: 28 operators, alpha, tails, scaled blit, Q16/box/clamp/matrix/RGB565");
 #else
     puts("PASS scalar: parallel bands and accel hooks (SIMD skipped on scalar target)");
 #endif
